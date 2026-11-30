@@ -1,0 +1,13 @@
+# Python 실행 캐시
+__pycache__/
+*.py[cod]
+
+# Python 가상환경
+.venv/
+venv/
+
+# 로컬 환경변수와 AWS 인증 설정
+.env
+.env.*
+!.env.example
+.aws/
