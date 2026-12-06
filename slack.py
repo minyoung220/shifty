@@ -22,7 +22,21 @@ DECISION_LABELS = {
 CALL_LABELS = {
     "CALL_REQUESTED": "担当者に電話しました",
     "CALL_DRY_RUN": "電話テスト(実際には発信していません)",
-    "CALL_FAILED": "電話に失敗しました",
+    "CALL_FAILED": "電話に失敗しました。オペレーターから担当者に連絡してください",
+}
+
+# 担当者の電話の回答・通話の状態（2026-12-07）
+ANSWER_LABELS = {
+    "ASSIGNEE_RESPOND": "対応する（ボタン 1）",
+    "ASSIGNEE_WATCH": "静観（ボタン 2）",
+    "ASSIGNEE_NO_INPUT": "入力なし。オペレーターが判断してください",
+}
+STATUS_LABELS = {
+    "CALL_BUSY": "話し中",
+    "CALL_NO_ANSWER": "応答なし",
+    "CALL_NOT_CONNECTED": "つながらない",
+    "CALL_CANCELED": "取り消し",
+    "ASSIGNEE_HUNG_UP": "ボタンの入力前に通話が終了",
 }
 
 
@@ -83,6 +97,22 @@ def post_summary(history_item, summary_text, call_status, mode):
 
 def post_rule(history_item, mode):
     return send(build_rule_message(history_item), history_item, mode)
+
+
+# 担当者の回答・電話に出なかったことの共有。ボタンは元の判断（attempt_id）を指す
+# → 電話した件も、指示がある件と同じ「対応完了」ボタンで報告できる
+def build_answer_message(event_id, decision):
+    if decision in ANSWER_LABELS:
+        head = f":telephone_receiver: [shifty] 担当者の回答: {ANSWER_LABELS[decision]}"
+    else:
+        head = (f":warning: [shifty] 担当者が電話に出ませんでした（{STATUS_LABELS.get(decision, decision)}）。"
+                "オペレーターから連絡してください")
+    return "\n".join([head, f"event_id: {event_id}"])
+
+
+def post_answer(event_id, related_attempt_id, decision, mode):
+    text = build_answer_message(event_id, decision)
+    return send(text, {"event_id": event_id, "attempt_id": related_attempt_id}, mode)
 
 
 def send(text, history_item, mode):

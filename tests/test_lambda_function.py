@@ -654,14 +654,17 @@ class CallFlowTests(BaseCase):
                 request.full_url, 400, "Bad Request", {},
                 io.BytesIO(body.encode()))
 
+        # 2026-12-07 変更: 電話の失敗は記録した後でエラーにする（エラー通知・DLQ に流すため）
         with mock.patch.object(phone.urllib.request, "urlopen", fake_urlopen):
-            result = self.run_with_env(
-                LIVE_ENV, alarm_event("c-35", message="unknown"))
-        self.assertTrue(result["history_saved"])
-        self.assertEqual(result["call"]["status"], "CALL_FAILED")
-        self.assertIn("21219", result["call"]["error"])
-        self.assertNotIn("819000000000", result["call"]["error"])
-        self.assertNotIn("819000000000", str(self.call_items()[0]))
+            with self.assertRaises(lambda_function.CallFailed) as caught:
+                self.run_with_env(
+                    LIVE_ENV, alarm_event("c-35", message="unknown"))
+        saved = self.call_items()[0]
+        self.assertEqual(saved["decision"], "CALL_FAILED")
+        self.assertIn("21219", saved["error"])
+        self.assertNotIn("819000000000", saved["error"])
+        self.assertNotIn("819000000000", str(saved))
+        self.assertNotIn("819000000000", str(caught.exception))
 
     def test_36_live_without_settings_fails_safely(self):
         env = {"NOTIFY_MODE": "live", "TWILIO_ACCOUNT_SID": "",
@@ -672,10 +675,12 @@ class CallFlowTests(BaseCase):
             raise AssertionError("設定がなければネットワークを使ってはいけません。")
 
         with mock.patch.object(phone.urllib.request, "urlopen", no_network):
-            result = self.run_with_env(
-                env, alarm_event("c-36", message="unknown"))
-        self.assertEqual(result["call"]["status"], "CALL_FAILED")
-        self.assertIn("TWILIO_ACCOUNT_SID", result["call"]["error"])
+            with self.assertRaises(lambda_function.CallFailed):
+                self.run_with_env(
+                    env, alarm_event("c-36", message="unknown"))
+        saved = self.call_items()[0]
+        self.assertEqual(saved["decision"], "CALL_FAILED")
+        self.assertIn("TWILIO_ACCOUNT_SID", saved["error"])
 
     def test_37_bad_mode_rejected_before_saving(self):
         with self.assertRaises(ValueError):
@@ -712,9 +717,9 @@ def twilio_sign(url, params, token="token-test"):
 
 
 def button_request(digits, event_id="b-1", attempt_id="A#1",
-                   signature=None, base64_body=False):
+                   signature=None, base64_body=False, call_sid="CAtest"):
     query = _parse.urlencode({"event_id": event_id, "attempt_id": attempt_id})
-    params = {"CallSid": "CAtest", "Digits": digits}
+    params = {"CallSid": call_sid, "Digits": digits}
     body = _parse.urlencode(params)
     if signature is None:
         signature = twilio_sign(BUTTON_ENV["CALLBACK_URL"] + "?" + query, params)
@@ -1122,6 +1127,217 @@ class SlackDoneButtonTests(BaseCase):
         result = self.run_env(env, slack_click())
         self.assertEqual(result["statusCode"], 403)
         self.assertEqual(self.history.items, [])
+
+
+
+# ---------- 2026-12-07 レビューで見つかった穴の修正 ----------
+# ① 担当者の電話の回答を Slack に流す  ② 電話の回答の重複を防ぐ  ③「連絡不要」で電話しない
+# ④ 電話の失敗をエラー通知・DLQ に流す  ⑤ 出なかった・話し中を記録する  ＋完了報告を時刻順に並べる
+
+def status_request(call_status, event_id="b-1", attempt_id="A#1",
+                   call_sid="CAtest", signature=None):
+    query = _parse.urlencode({"event_id": event_id, "attempt_id": attempt_id,
+                              "kind": "status"})
+    params = {"CallSid": call_sid, "CallStatus": call_status}
+    if signature is None:
+        signature = twilio_sign(BUTTON_ENV["CALLBACK_URL"] + "?" + query, params)
+    return {
+        "requestContext": {"http": {"method": "POST"}},
+        "rawQueryString": query,
+        "headers": {"x-twilio-signature": signature},
+        "body": _parse.urlencode(params),
+        "isBase64Encoded": False,
+    }
+
+
+LIVE_SLACK_BUTTON_ENV = dict(BUTTON_ENV, SLACK_MODE="live",
+                             SLACK_WEBHOOK_URL=SLACK_URL)
+
+
+class ReviewFixTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        FakeAI.calls = []
+        FakeAI.reply = "テスト要約です。"
+        FakeAI.fail = None
+        self.sent = []
+
+    def fake_urlopen(self, request, timeout):
+        self.sent.append({"url": request.full_url,
+                          "body": _json.loads(request.data.decode())})
+        return FakeResponse(b"ok")
+
+    def run_env(self, env, event, context=None):
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(slack.urllib.request, "urlopen", self.fake_urlopen):
+            return lambda_function.lambda_handler(event, context)
+
+    def records(self, actor):
+        return [i for i in self.history.items if i.get("actor") == actor]
+
+    # ① 担当者の回答を Slack へ
+    def test_66_phone_answer_is_posted_to_slack(self):
+        result = self.run_env(LIVE_SLACK_BUTTON_ENV, button_request("1"))
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(len(self.sent), 1)
+        text = self.sent[0]["body"]["text"]
+        self.assertIn("担当者の回答", text)
+        self.assertIn("対応", text)
+        self.assertIn("event_id: b-1", text)
+        # 完了ボタンは元の判断（A#1）を指す → 電話した件も同じボタンで完了を報告できる
+        button = done_button(self.sent[0]["body"]["blocks"])
+        self.assertEqual(_json.loads(button["value"]),
+                         {"event_id": "b-1", "attempt_id": "A#1"})
+
+    def test_67_slack_failure_does_not_break_phone_answer(self):
+        def broken(request, timeout):
+            raise slack.urllib.error.URLError("down")
+
+        with mock.patch.dict(os.environ, LIVE_SLACK_BUTTON_ENV, clear=False), \
+                mock.patch.object(slack.urllib.request, "urlopen", broken):
+            result = self.run_handler(button_request("2"))
+        self.assertEqual(result["statusCode"], 200)
+        self.assertIn("静観で承知しました", result["body"])
+        self.assertEqual(self.records("assignee")[0]["decision"], "ASSIGNEE_WATCH")
+
+    # ② 同じ電話の回答が再送されても 1 件
+    def test_68_same_call_answer_twice_saves_once(self):
+        self.run_env(LIVE_SLACK_BUTTON_ENV, button_request("1"))
+        second = self.run_env(LIVE_SLACK_BUTTON_ENV, button_request("1"))
+        self.assertEqual(second["statusCode"], 200)        # Twilio には普通に返事する
+        self.assertEqual(len(self.records("assignee")), 1)
+        self.assertEqual(len(self.sent), 1)                 # Slack も 1 回だけ
+
+    def test_69_different_calls_are_both_saved(self):
+        self.run_env(BUTTON_ENV, button_request("1", call_sid="CA-a"))
+        self.run_env(BUTTON_ENV, button_request("2", call_sid="CA-b"))
+        self.assertEqual(len(self.records("assignee")), 2)
+
+    # ③ 電話するかは指示の項目で決める（文の中の言葉に頼らない）
+    def test_70_requires_call_field_and_negative_words(self):
+        self.assertFalse(phone.should_call("RULE_MATCHED", [{"action": "連絡不要"}]))
+        self.assertFalse(phone.should_call("RULE_MATCHED", [{"action": "담당자 연락 불필요"}]))
+        self.assertFalse(phone.should_call(
+            "RULE_MATCHED", [{"action": "担当者に連絡", "requires_call": False}]))
+        self.assertTrue(phone.should_call(
+            "RULE_MATCHED", [{"action": "静観", "requires_call": True}]))
+        self.assertTrue(phone.should_call(
+            "RULE_MATCHED", [{"action": "静観", "requires_call": "true"}]))
+        # 項目がない古い指示は、これまでどおり「連絡」で判断
+        self.assertTrue(phone.should_call("RULE_MATCHED", [{"action": "担当者に連絡"}]))
+
+    def test_71_no_contact_rule_shares_on_slack_without_calling(self):
+        self.rules.items.append(dict(RULE, keyword="disk full", action="連絡不要"))
+        result = self.run_env(SLACK_ENV, alarm_event("f-71", message="DB disk full"))
+        self.assertNotIn("call", result)
+        self.assertEqual(result["slack"]["status"], "SLACK_DRY_RUN")
+        self.assertEqual(FakeAI.calls, [])
+
+    # ④ 電話の失敗は記録して Slack に出し、エラーにして通知・DLQ に流す
+    def test_72_rejected_call_is_recorded_shared_and_raised(self):
+        def rejected(request, timeout):
+            if "twilio" in request.full_url:
+                raise phone.urllib.error.HTTPError(
+                    request.full_url, 400, "Bad Request", {},
+                    io.BytesIO(b'{"code": 21211, "message": "invalid To"}'))
+            return self.fake_urlopen(request, timeout)
+
+        env = dict(LIVE_ENV, SLACK_MODE="live", SLACK_WEBHOOK_URL=SLACK_URL)
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(phone.urllib.request, "urlopen", rejected):
+            with self.assertRaises(lambda_function.CallFailed) as caught:
+                self.run_handler(alarm_event("f-72", message="unknown"))
+        saved = self.records("shifty-caller")[0]
+        self.assertEqual(saved["decision"], "CALL_FAILED")
+        self.assertEqual(saved["call_failure"], "NOT_PLACED")   # 確実にかかっていない
+        self.assertIn("f-72", str(caught.exception))
+        self.assertIn("電話に失敗", self.sent[0]["body"]["text"])
+
+    def test_73_network_error_is_unknown_not_rejected(self):
+        def timeout(request, timeout):
+            raise phone.urllib.error.URLError("timed out")
+
+        with mock.patch.dict(os.environ, LIVE_ENV, clear=False), \
+                mock.patch.object(phone.urllib.request, "urlopen", timeout):
+            with self.assertRaises(lambda_function.CallFailed):
+                self.run_handler(alarm_event("f-73", message="unknown"))
+        # 通信エラーは「かかったかどうか分からない」→ 自動でかけ直さない理由
+        self.assertEqual(self.records("shifty-caller")[0]["call_failure"], "UNKNOWN")
+
+    def test_74_failed_call_is_not_retried_automatically(self):
+        attempts = []
+
+        def rejected(request, timeout):
+            attempts.append(1)
+            raise phone.urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", {}, io.BytesIO(b"{}"))
+
+        with mock.patch.dict(os.environ, LIVE_ENV, clear=False), \
+                mock.patch.object(phone.urllib.request, "urlopen", rejected):
+            with self.assertRaises(lambda_function.CallFailed):
+                lambda_function.lambda_handler(
+                    alarm_event("f-74", message="unknown"), FakeContext("req-74"))
+            # 非同期の再試行（同じ要求番号）→ 電話はかけ直さずにエラー → DLQ へ
+            with self.assertRaises(RuntimeError) as caught:
+                lambda_function.lambda_handler(
+                    alarm_event("f-74", message="unknown"), FakeContext("req-74"))
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("電話に失敗", str(caught.exception))
+
+    # ⑤ 出なかった・話し中を記録する
+    def test_75_live_call_asks_twilio_for_call_status(self):
+        sent = {}
+
+        def fake_urlopen(request, timeout):
+            sent["form"] = dict(_parse.parse_qsl(request.data.decode()))
+            return FakeResponse(b'{"sid": "CA75"}')
+
+        with mock.patch.dict(os.environ, LIVE_ENV, clear=False), \
+                mock.patch.object(phone.urllib.request, "urlopen", fake_urlopen):
+            self.run_handler(alarm_event("f-75", message="unknown"))
+        status_url = sent["form"]["StatusCallback"]
+        self.assertTrue(status_url.startswith("https://callback.example/shifty?"))
+        self.assertIn("event_id=f-75", status_url)
+        self.assertIn("kind=status", status_url)
+        self.assertEqual(sent["form"]["StatusCallbackMethod"], "POST")
+
+    def test_76_no_answer_is_recorded_and_shared_once(self):
+        first = self.run_env(LIVE_SLACK_BUTTON_ENV, status_request("no-answer"))
+        again = self.run_env(LIVE_SLACK_BUTTON_ENV, status_request("no-answer"))
+        self.assertEqual(first["statusCode"], 200)
+        self.assertEqual(again["statusCode"], 200)
+        saved = self.records("twilio")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["decision"], "CALL_NO_ANSWER")
+        self.assertEqual(saved[0]["related_attempt_id"], "A#1")
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("出ませんでした", self.sent[0]["body"]["text"])
+
+    def test_77_completed_call_without_button_is_hang_up(self):
+        # ボタンの回答があった通話の「完了」→ 何も記録しない
+        self.run_env(BUTTON_ENV, button_request("1", call_sid="CA-ok"))
+        self.run_env(BUTTON_ENV, status_request("completed", call_sid="CA-ok"))
+        self.assertEqual(self.records("twilio"), [])
+        # 回答がないまま通話が終わった → 途中で切れたとして記録
+        self.run_env(BUTTON_ENV, status_request("completed", call_sid="CA-cut"))
+        self.assertEqual(self.records("twilio")[0]["decision"], "ASSIGNEE_HUNG_UP")
+
+    def test_78_fake_status_signature_rejected(self):
+        result = self.run_env(BUTTON_ENV, status_request("no-answer", signature="fake"))
+        self.assertEqual(result["statusCode"], 403)
+        self.assertEqual(self.history.items, [])
+
+    # ＋ 完了報告は時刻順（重複防止は別の印で行う）
+    def test_79_done_report_is_newest_in_history(self):
+        # 判断 → 電話 → 完了報告 の順に起きたら、新しい順の照会は 完了 → 電話 → 判断
+        decision = self.run_env(SLACK_ENV, alarm_event("f-79", message="unknown"))
+        self.run_env(SLACK_ENV, slack_click("f-79", decision["attempt_id"]))
+        self.run_env(SLACK_ENV, slack_click("f-79", decision["attempt_id"], user="U2"))
+        lookup = self.run_env(SLACK_ENV, {"action": "get_history", "event_id": "f-79"})
+        self.assertEqual([i["actor"] for i in lookup["items"]],
+                         ["operator", "shifty-caller", "shifty"])
+        self.assertEqual(lookup["items"][0]["slack_user_id"], "U123")
+
 
 if __name__ == "__main__":
     unittest.main()

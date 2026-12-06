@@ -1,0 +1,9 @@
+{
+  "alarm": {
+    "event_id": "review-nocontact-001",
+    "target": "test-db-01",
+    "severity": "moderate",
+    "message": "DBサーバー disk full",
+    "occurred_at": "2026-11-26T22:59:00+09:00"
+  }
+}

@@ -17,6 +17,8 @@ TWILIO_API = "https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json"
 # 指示の action にこの言葉があれば、担当者への連絡が必要とみなす
 # （韓国語・日本語・英語の指示に対応するため、韓国語の「연락」も判定語として残している）
 CONTACT_WORDS = ("연락", "連絡", "contact")
+# ただし「連絡不要」のような打ち消しがあれば電話しない（2026-12-07 レビューで発見）
+NO_CALL_WORDS = ("不要", "불필요", "no contact", "not contact")
 
 # 音声案内。SAY_LANGUAGE で言語を選ぶ（ko-KR は韓国語の音声案内用のデータ）
 BUTTON_GUIDE = {
@@ -29,14 +31,23 @@ NO_INPUT = {
 }
 
 
-# いつ電話するか: ① 合う指示がないとき ② 指示に「連絡」があるとき
+# いつ電話するか: ① 合う指示がないとき ② 指示の requires_call が true のとき
+# requires_call がない古い指示は、指示の文に「連絡」があるか（打ち消しなし）で判断する
+# → 人が読む説明（action）と、プログラムが判断に使う値（requires_call）を分ける（2026-12-07）
 def should_call(decision, matched_rules):
     if decision == "NO_APPLICABLE_RULE":
         return True
 
     for rule in matched_rules:
+        flag = rule.get("requires_call")
+        if flag is not None:
+            # コンソールで文字列の "true" と入れた場合も受け付ける
+            if flag is True or str(flag).strip().lower() == "true":
+                return True
+            continue
         action = str(rule.get("action", ""))
-        if any(word in action for word in CONTACT_WORDS):
+        if (any(word in action for word in CONTACT_WORDS)
+                and not any(word in action for word in NO_CALL_WORDS)):
             return True
 
     return False
@@ -102,27 +113,45 @@ def get_setting(name):
     return (value or os.environ.get(name, "")).strip()
 
 
+# 確実に発信されていない失敗（設定がない・Twilio が受け付けを拒否した）
+# ↔ 通信エラーやタイムアウトは「発信されたかどうか分からない」ので区別する（2026-12-07）
+class CallNotPlaced(RuntimeError):
+    pass
+
+
 def read_twilio_settings():
     names = ["TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN",
              "TWILIO_FROM_NUMBER", "ONCALL_PHONE_NUMBER"]
     settings = {n: get_setting(n) for n in names}
     missing = [n for n in names if not settings[n]]
     if missing:
-        raise RuntimeError("Twilio の設定がありません: " + ", ".join(missing))
+        raise CallNotPlaced("Twilio の設定がありません: " + ", ".join(missing))
     return settings
 
 
+# 通話が終わったときに Twilio が状態（completed / busy / no-answer など）を知らせる宛先
+# ボタンの結果と同じ関数URL に、kind=status を付けて区別する（2026-12-07）
+def status_callback_url(callback_url, event_id, attempt_id):
+    query = urllib.parse.urlencode(
+        {"event_id": event_id, "attempt_id": attempt_id, "kind": "status"})
+    return f"{callback_url}?{query}"
+
+
 # mode: "dry_run" = 実際にはかけず台本だけ返す / "live" = 実際に発信
-def place_call(twiml, mode):
+def place_call(twiml, mode, status_url=None):
     if mode == "dry_run":
         return {"status": "dry_run", "twiml": twiml}
 
     settings = read_twilio_settings()
-    body = urllib.parse.urlencode({
+    form = {
         "To": settings["ONCALL_PHONE_NUMBER"],
         "From": settings["TWILIO_FROM_NUMBER"],
         "Twiml": twiml,
-    }).encode("utf-8")
+    }
+    if status_url:
+        form["StatusCallback"] = status_url
+        form["StatusCallbackMethod"] = "POST"
+    body = urllib.parse.urlencode(form).encode("utf-8")
     login = f"{settings['TWILIO_ACCOUNT_SID']}:{settings['TWILIO_AUTH_TOKEN']}"
 
     request = urllib.request.Request(
@@ -146,7 +175,7 @@ def place_call(twiml, mode):
             reason = f"Twilio {detail.get('code')}: {detail.get('message')}"
         except ValueError:
             reason = f"HTTP {error.code}"
-        raise RuntimeError(mask_digits(reason)[:300])
+        raise CallNotPlaced(mask_digits(reason)[:300]) from None
 
     return {"status": "requested", "call_sid": result.get("sid")}
 
@@ -160,6 +189,15 @@ BUTTON_RESULTS = {
     "2": ("ASSIGNEE_WATCH", {"ja-JP": "静観で承知しました。",
                              "ko-KR": "정관으로 접수했습니다."}),
     "": ("ASSIGNEE_NO_INPUT", NO_INPUT),
+}
+
+
+# 通話の最終状態 → 履歴に残す判断（completed はボタンの回答の有無で別に判断する）
+CALL_STATUS_RESULTS = {
+    "busy": "CALL_BUSY",
+    "no-answer": "CALL_NO_ANSWER",
+    "failed": "CALL_NOT_CONNECTED",
+    "canceled": "CALL_CANCELED",
 }
 
 

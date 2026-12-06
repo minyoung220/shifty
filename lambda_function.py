@@ -207,6 +207,10 @@ def recent_similar(history_table, search_key, current_attempt_id):
     return items[:ai_summary.MAX_PAST_CASES]
 
 
+class CallFailed(RuntimeError):
+    """電話に失敗した（記録と Slack への共有は済んでいる）"""
+
+
 # AI 要約を作って電話をかけ、そのことを履歴に別の1行として残す
 def request_call(history_item, notify, history_table):
     # 1. 似た過去事例（索引がない・失敗した場合も電話は続ける）
@@ -232,14 +236,22 @@ def request_call(history_item, notify, history_table):
         history_item["event_id"], history_item["attempt_id"],
         notify["language"])
 
+    # 通話が終わったら Twilio に状態（出なかった・話し中など）を知らせてもらう（2026-12-07）
+    status_url = phone.status_callback_url(
+        notify["callback_url"], history_item["event_id"], history_item["attempt_id"])
+
     call_error = None
+    call_failure = None
     try:
-        call = phone.place_call(twiml, notify["mode"])
+        call = phone.place_call(twiml, notify["mode"], status_url)
         status = "CALL_REQUESTED" if notify["mode"] == "live" else "CALL_DRY_RUN"
     except Exception as error:
         call = {}
         call_error = phone.mask_digits(str(error))[:300]
         status = "CALL_FAILED"
+        # 確実にかかっていない（設定なし・Twilio が拒否）か、かかったか分からない（通信エラー）か
+        call_failure = ("NOT_PLACED" if isinstance(error, phone.CallNotPlaced)
+                        else "UNKNOWN")
 
     # 3-2. オペレーターの Slack チャンネルに状況を共有（失敗しても電話の記録の保存は続ける）
     slack_result = {}
@@ -268,6 +280,7 @@ def request_call(history_item, notify, history_table):
         call_item["call_sid"] = call["call_sid"]
     if call_error:
         call_item["error"] = call_error
+        call_item["call_failure"] = call_failure
     if slack_result.get("status"):
         call_item["slack_status"] = slack_result["status"]
     if slack_error:
@@ -281,6 +294,14 @@ def request_call(history_item, notify, history_table):
             "AND attribute_not_exists(attempt_id)"
         )
     )
+
+    # 5. 電話の失敗は、記録と Slack への共有の後でエラーにする（2026-12-07）
+    #    → Lambda のエラーとして数えられ、エラー通知のメールと DLQ に流れる
+    #    （以前は「失敗」を記録して正常に終わっていたため、誰にも気づかれなかった）
+    if status == "CALL_FAILED":
+        raise CallFailed(
+            f"担当者への電話に失敗しました（event_id: {history_item['event_id']}, "
+            f"{call_failure}）: {call_error}")
 
     result = {
         "status": status,
@@ -477,6 +498,11 @@ def handle_button(event):
         return http_response(400, "missing event_id", "text/plain")
 
     history_table = boto3.resource("dynamodb").Table("shifty-history")
+
+    # 3-2. 通話の状態の知らせ（出なかった・話し中など）は別の処理へ（2026-12-07）
+    if query.get("kind") == "status":
+        return handle_call_status(history_table, notify, params, event_id, attempt_id)
+
     digits = params.get("Digits", "")
 
     # 4. 9（聞き直し）や知らないボタン → 保存せずに要約をもう一度読む
@@ -486,20 +512,90 @@ def handle_button(event):
             summary, notify["callback_url"], event_id, attempt_id, language))
 
     # 5. 1・2・無応答 → 担当者の返事を新しい履歴として保存（既存の記録には触れない）
+    #    同じ通話の回答が再送されても 1 件だけ（通話 ID ごとに 1 回の印、2026-12-07）
     decision, replies = phone.BUTTON_RESULTS[digits]
+    reply = http_response(200, phone.reply_twiml(
+        replies.get(language, replies["ja-JP"]), language))
+    call_sid = params.get("CallSid", "")
+    if call_sid and not claim_once(history_table, f"answer#{call_sid}", event_id):
+        print(f"duplicate answer skipped: event_id={event_id}")
+        return reply
+
+    item = new_record(event_id, "assignee", decision, attempt_id)
+    item["digits"] = digits
+    if call_sid:
+        item["call_sid"] = call_sid
+    save_record(history_table, item)
+
+    # 6. オペレーターにも担当者の回答を共有（失敗しても電話の返事は返す）
+    share_answer(event_id, attempt_id, decision, notify["slack_mode"])
+    return reply
+
+
+# 通話の最終状態（Twilio の StatusCallback）を記録する（2026-12-07）
+# - busy / no-answer / failed / canceled → 担当者に届かなかったので記録して Slack で知らせる
+# - completed で、ボタンの回答がない → 案内の途中で切れたとして記録
+# - completed で、ボタンの回答がある → 回答の記録で十分なので何もしない
+def handle_call_status(history_table, notify, params, event_id, attempt_id):
+    call_status = params.get("CallStatus", "")
+    call_sid = params.get("CallSid", "")
+    ok = http_response(200, "", "text/plain")
+
+    if call_status == "completed":
+        if has_answer(history_table, event_id, call_sid):
+            return ok
+        decision = "ASSIGNEE_HUNG_UP"
+    elif call_status in phone.CALL_STATUS_RESULTS:
+        decision = phone.CALL_STATUS_RESULTS[call_status]
+    else:
+        return ok
+
+    if call_sid and not claim_once(history_table, f"status#{call_sid}", event_id):
+        return ok
+
+    item = new_record(event_id, "twilio", decision, attempt_id)
+    item["call_status"] = call_status
+    if call_sid:
+        item["call_sid"] = call_sid
+    save_record(history_table, item)
+    share_answer(event_id, attempt_id, decision, notify["slack_mode"])
+    return ok
+
+
+# この通話にボタンの回答がすでに記録されているか
+def has_answer(history_table, event_id, call_sid):
+    items = history_table.query(
+        KeyConditionExpression=Key("event_id").eq(event_id),
+        ConsistentRead=True
+    )["Items"]
+    return any(i.get("actor") == "assignee" and i.get("call_sid") == call_sid
+               for i in items)
+
+
+def share_answer(event_id, related_attempt_id, decision, slack_mode):
+    if slack_mode == "off":
+        return
+    try:
+        result = slack.post_answer(event_id, related_attempt_id, decision, slack_mode)
+        print(f"answer shared: {result['status']}")
+    except Exception as error:
+        print(f"answer share failed: {str(error)[:200]}")
+
+
+# 新しい履歴の1行（キーは時刻から始まるので、照会すると時刻順に並ぶ）
+def new_record(event_id, actor, decision, related_attempt_id):
     processed_at = datetime.now(timezone.utc).isoformat()
-    item = {
+    return {
         "event_id": event_id,
         "attempt_id": f"{processed_at}#{uuid4()}",
         "processed_at": processed_at,
-        "actor": "assignee",
+        "actor": actor,
         "decision": decision,
-        "related_attempt_id": attempt_id,
-        "digits": digits,
+        "related_attempt_id": related_attempt_id,
     }
-    if params.get("CallSid"):
-        item["call_sid"] = params["CallSid"]
 
+
+def save_record(history_table, item):
     history_table.put_item(
         Item=item,
         ConditionExpression=(
@@ -508,8 +604,30 @@ def handle_button(event):
         )
     )
 
-    reply = replies.get(language, replies["ja-JP"])
-    return http_response(200, phone.reply_twiml(reply, language))
+
+# 「1 回だけ」の印を付ける。付けられたら True、すでにあれば False
+# 印は "once#..." という別のキーに置くので、アラーム履歴の照会には混ざらない。
+# 重複の判定（印）と、履歴の並び順（時刻から始まるキー）を分けるための仕組み（2026-12-07）
+def claim_once(history_table, key, event_id):
+    try:
+        history_table.put_item(
+            Item={
+                "event_id": f"once#{key}",
+                "attempt_id": "CLAIMED",
+                "actor": "shifty-dedupe",
+                "stamped_at": datetime.now(timezone.utc).isoformat(),
+                "alarm_event_id": event_id,
+            },
+            ConditionExpression=(
+                "attribute_not_exists(event_id) "
+                "AND attribute_not_exists(attempt_id)"
+            )
+        )
+        return True
+    except Exception as error:
+        if not is_conditional_failure(error):
+            raise
+        return False
 
 
 # ---------- オペレーターの「対応完了」（関数URL を Slack が呼ぶ、2026-12-07） ----------
@@ -545,31 +663,16 @@ def handle_slack_action(event):
     # ID だけ残し、表示は Slack のメンション（<@ID>）に任せる（2026-12-07）
     user_id = (payload.get("user") or {}).get("id", "")
 
-    # 4. 完了の記録を新しい履歴として保存。キーを「元の処理番号#done」に固定して、
-    #    2回押されても（2人が押しても）記録は1つだけにする
-    processed_at = datetime.now(timezone.utc).isoformat()
-    item = {
-        "event_id": event_id,
-        "attempt_id": f"{related}#done",
-        "processed_at": processed_at,
-        "actor": "operator",
-        "decision": "OPERATOR_DONE",
-        "related_attempt_id": related,
-        "slack_user_id": user_id,
-    }
+    # 4. 完了の記録を新しい履歴として保存。2回押されても（2人が押しても）記録は1つだけ
+    #    以前はキーを「元の処理番号#done」に固定していたが、照会したとき時刻順に並ばなかった
+    #    → 重複の判定は「1 回だけ」の印で行い、記録のキーは時刻から始める（2026-12-07）
     history_table = boto3.resource("dynamodb").Table("shifty-history")
-    try:
-        history_table.put_item(
-            Item=item,
-            ConditionExpression=(
-                "attribute_not_exists(event_id) "
-                "AND attribute_not_exists(attempt_id)"
-            )
-        )
+    if claim_once(history_table, f"done#{event_id}#{related}", event_id):
+        item = new_record(event_id, "operator", "OPERATOR_DONE", related)
+        item["slack_user_id"] = user_id
+        save_record(history_table, item)
         message = f":white_check_mark: <@{user_id}> さんが対応完了を報告しました（event_id: {event_id}）"
-    except Exception as error:
-        if not is_conditional_failure(error):
-            raise
+    else:
         message = f"この対応完了はすでに記録されています（event_id: {event_id}）"
 
     # 5. チャンネルに結果を返す（失敗しても記録は保存済み）
@@ -670,6 +773,12 @@ def run_once(request_id, event):
         if any(s["attempt_id"] == "DONE" for s in stamps):
             print(f"duplicate request skipped: {request_id}")
             return {"duplicate": True, "request_id": request_id}
+        # 1-1-2. 電話に失敗した要求 → かけ直すと二重になるかもしれないので、人が判断（DLQ）
+        if any(s["attempt_id"] == "FAILED" for s in stamps):
+            raise RuntimeError(
+                f"要求 {request_id} は電話に失敗した要求です。"
+                "自動ではかけ直しません（DLQ と履歴の CALL_FAILED を確認）。"
+            ) from None
         # 1-2. 開始だけある → 前回は途中で止まった。電話が出たかわからないので
         #      自動ではやり直さずにエラー → 再試行を使い切った後、DLQ で人が判断
         raise RuntimeError(
@@ -677,8 +786,12 @@ def run_once(request_id, event):
             "電話の重複を防ぐため、自動では再処理しません（DLQ を確認）。"
         ) from None
 
-    # 2. 本来の処理（判断・保存・電話）
-    result = decide_and_save(event)
+    # 2. 本来の処理（判断・保存・電話）。電話の失敗は「失敗」の印を付けてからエラーにする
+    try:
+        result = decide_and_save(event)
+    except CallFailed:
+        put_stamp(table, request_id, "FAILED", event)
+        raise
 
     # 3. 完了の印
     put_stamp(table, request_id, "DONE", event)

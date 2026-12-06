@@ -1,0 +1,9 @@
+{
+  "alarm": {
+    "event_id": "review-fail-001",
+    "target": "test-mail-01",
+    "severity": "moderate",
+    "message": "ジョブ testjob231 遅延メール送信ジョブが異常終了しました。",
+    "occurred_at": "2026-12-07T09:00:00+09:00"
+  }
+}
