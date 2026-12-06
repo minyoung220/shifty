@@ -99,7 +99,7 @@ Lambda 本体・DynamoDB・IAM・関数URL はまだコンソール管理です�
 python -m unittest discover -s tests -v
 ```
 
-AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて **79 件**を確認します（1 秒以内）。偽のテーブルは本物と同じく、上書き条件を守り、Scan を呼ぶと失敗します。
+AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて **80 件**を確認します（1 秒以内）。偽のテーブルは本物と同じく、上書き条件を守り、Scan を呼ぶと失敗します。
 バグを直すときは、先にそのバグを再現する失敗テストを書いてから直しています。
 
 ## 動作確認（AWS 上）
@@ -222,7 +222,7 @@ Lambda の権限です。対応指示のテーブルは読むだけ（Query）�
 | `phone.py` | 電話（Twilio）、TwiML、署名検証、Secrets Manager の読み込み |
 | `ai_summary.py` | Bedrock による要約（タイムアウトと定型文へのフォールバック） |
 | `slack.py` | Slack への投稿（`dry_run` / `live`）、「対応完了」ボタン、署名の確認 |
-| `tests/test_lambda_function.py` | 自動テスト 79 件 |
+| `tests/test_lambda_function.py` | 自動テスト 80 件 |
 | `tests/events/` | Lambda コンソールで使うテストイベント |
 | `terraform/` | 運用の仕組み 5 つの Terraform コード |
 | `docs/` | 構成図（draw.io と PNG）、`evidence/` に動作確認の画面（マスク済み） |

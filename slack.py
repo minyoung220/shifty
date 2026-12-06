@@ -75,9 +75,12 @@ def build_rule_message(history_item):
 
 # 本文＋「対応完了」ボタン。ボタンの値にアラーム番号と処理番号を入れておく
 # → 押した人がどのアラームかを書かなくても、どの記録への報告かがわかる
-def build_blocks(text, event_id, attempt_id):
+def build_blocks(text, event_id, attempt_id, with_button=True):
+    section = {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
+    if not with_button:
+        return [section]
     return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}},
+        section,
         {"type": "actions", "elements": [{
             "type": "button",
             "action_id": DONE_ACTION_ID,
@@ -92,7 +95,10 @@ def build_blocks(text, event_id, attempt_id):
 # 失敗したら例外を投げる → 呼び出し側で捕まえて記録だけする
 def post_summary(history_item, summary_text, call_status, mode):
     text = build_message(history_item, summary_text, call_status)
-    return send(text, history_item, mode)
+    # 実際に電話したときは、後から届く「担当者の回答」（出なかった場合も）にボタンを付ける
+    # → 同じ報告のボタンが 2 つ並ばないようにする（2026-12-07）
+    return send(text, history_item, mode,
+                with_button=call_status != "CALL_REQUESTED")
 
 
 def post_rule(history_item, mode):
@@ -115,9 +121,9 @@ def post_answer(event_id, related_attempt_id, decision, mode):
     return send(text, {"event_id": event_id, "attempt_id": related_attempt_id}, mode)
 
 
-def send(text, history_item, mode):
+def send(text, history_item, mode, with_button=True):
     blocks = build_blocks(text, history_item.get("event_id"),
-                          history_item.get("attempt_id"))
+                          history_item.get("attempt_id"), with_button)
     if mode == "dry_run":
         return {"status": "SLACK_DRY_RUN", "text": text, "blocks": blocks}
 

@@ -1338,6 +1338,22 @@ class ReviewFixTests(BaseCase):
                          ["operator", "shifty-caller", "shifty"])
         self.assertEqual(lookup["items"][0]["slack_user_id"], "U123")
 
+    def test_80_live_call_message_has_no_duplicate_button(self):
+        # 実際に電話したときは、後から届く「担当者の回答」にボタンを付ける。
+        # 「電話しました」にもボタンがあると同じ報告のボタンが 2 つ並ぶ（2026-12-07 AWS で発見）
+        def twilio_or_slack(request, timeout):
+            if "twilio" in request.full_url:
+                return FakeResponse(b'{"sid": "CA80"}')
+            return self.fake_urlopen(request, timeout)
+
+        env = dict(LIVE_ENV, SLACK_MODE="live", SLACK_WEBHOOK_URL=SLACK_URL)
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(phone.urllib.request, "urlopen", twilio_or_slack):
+            result = self.run_handler(alarm_event("f-80", message="unknown"))
+        self.assertEqual(result["call"]["status"], "CALL_REQUESTED")
+        self.assertIsNone(done_button(self.sent[0]["body"]["blocks"]))
+        self.assertIn("担当者に電話しました", self.sent[0]["body"]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
