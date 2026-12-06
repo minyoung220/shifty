@@ -11,3 +11,14 @@ venv/
 .env.*
 !.env.example
 .aws/
+# 배포용 zip·패키지 (만들 때마다 생김)
+build/
+
+# Terraform 작업 파일 (상태 파일에는 계정 정보가 들어가므로 올리지 않음)
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform/*.zip
+
+# 작업 중 백업·초안 (공개 안 함)
+drafts/

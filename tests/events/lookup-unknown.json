@@ -1,0 +1,4 @@
+{
+  "action": "get_history",
+  "event_id": "no-such-event-999"
+}

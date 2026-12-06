@@ -1,0 +1,9 @@
+{
+  "action": "find_similer",
+  "alarm": {
+    "event_id": "demo-typo-001",
+    "target": "test-mail-01",
+    "message": "job testjob231 이상종료",
+    "occurred_at": "2026-11-30T09:00:00+09:00"
+  }
+}

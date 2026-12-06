@@ -1,0 +1,7 @@
+{
+  "action": "find_similar",
+  "alarm": {
+    "target": "test-mail-01",
+    "message": "ジョブ testjob231 が異常終了しました 13:00"
+  }
+}

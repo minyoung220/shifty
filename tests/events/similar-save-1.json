@@ -1,0 +1,10 @@
+{
+  "alarm": {
+    "event_id": "demo-similar-001",
+    "target": "test-mail-01",
+    "severity": "moderate",
+    "message": "job testjob231 지연메일발송 JOB이 이상종료되었습니다. 9:00",
+    "occurred_at": "2026-11-30T09:00:00+09:00",
+    "url": "https://example.com/sherpa/alarm/demo-similar-001"
+  }
+}

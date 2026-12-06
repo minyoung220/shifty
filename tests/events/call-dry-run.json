@@ -1,0 +1,9 @@
+{
+  "alarm": {
+    "event_id": "demo-call-001",
+    "target": "test-mail-01",
+    "severity": "moderate",
+    "message": "job testjob231 지연메일발송 JOB이 이상종료되었습니다. 14:00",
+    "occurred_at": "2026-12-02T14:00:00+09:00"
+  }
+}

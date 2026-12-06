@@ -1,0 +1,6 @@
+{
+  "action": "get_history",
+  "event_id": "demo-history-001",
+  "limit": 1,
+  "next_token": "PASTE_NEXT_TOKEN_FROM_PAGE1"
+}

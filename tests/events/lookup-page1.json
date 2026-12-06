@@ -1,0 +1,5 @@
+{
+  "action": "get_history",
+  "event_id": "demo-history-001",
+  "limit": 1
+}
