@@ -984,5 +984,144 @@ class IdempotencyTests(BaseCase):
         self.assertEqual(len(lookup["items"]), 2)
 
 
+
+# ---------- Slack の「対応完了」ボタン（2026-12-07） ----------
+# 指示があるアラームはオペレーターが手順どおり対応し、終わったら Slack のボタンで報告する。
+# ボタンの中にアラーム番号が入っているので、どのアラームの報告かを人が書く必要がない。
+
+import time as _time  # noqa: E402
+
+SIGNING_SECRET = "slack-signing-test"
+SLACK_ENV = {"NOTIFY_MODE": "dry_run", "SLACK_MODE": "dry_run",
+             "SLACK_SIGNING_SECRET": SIGNING_SECRET,
+             "CALLBACK_URL": "https://abc.lambda-url.test/"}
+
+
+def done_button(blocks):
+    """メッセージの中の「対応完了」ボタンを探す"""
+    for block in blocks:
+        for element in block.get("elements", []):
+            if element.get("action_id") == "operator_done":
+                return element
+    return None
+
+
+def slack_click(event_id="r-1", attempt_id="A#1", user="U123", name="yamada",
+                secret=SIGNING_SECRET, timestamp=None, base64_body=False):
+    payload = {
+        "type": "block_actions",
+        "user": {"id": user, "username": name},
+        "actions": [{"action_id": "operator_done", "value": _json.dumps(
+            {"event_id": event_id, "attempt_id": attempt_id})}],
+        "response_url": "https://hooks.slack.test/actions/RESPONSE-PATH",
+    }
+    body = _parse.urlencode({"payload": _json.dumps(payload)})
+    ts = str(int(_time.time()) if timestamp is None else timestamp)
+    signature = "v0=" + _hmac.new(secret.encode(), f"v0:{ts}:{body}".encode(),
+                                  _hashlib.sha256).hexdigest()
+    if base64_body:
+        body = _b64.b64encode(body.encode()).decode()
+    return {
+        "requestContext": {"http": {"method": "POST"}},
+        "rawQueryString": "",
+        "headers": {"x-slack-signature": signature,
+                    "x-slack-request-timestamp": ts},
+        "body": body,
+        "isBase64Encoded": base64_body,
+    }
+
+
+class SlackDoneButtonTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        FakeAI.calls = []
+        FakeAI.reply = "テスト要約です。"
+        FakeAI.fail = None
+        self.sent = []
+
+    def fake_urlopen(self, request, timeout):
+        self.sent.append({"url": request.full_url,
+                          "body": _json.loads(request.data.decode())})
+        return FakeResponse(b"ok")
+
+    def run_env(self, env, event):
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(slack.urllib.request, "urlopen", self.fake_urlopen):
+            return self.run_handler(event)
+
+    def operator_items(self):
+        return [i for i in self.history.items if i["actor"] == "operator"]
+
+    def test_59_matched_rule_is_shared_with_instruction_and_button(self):
+        # 指示あり（電話なし）でも Slack に指示とボタンを出す
+        result = self.run_env(SLACK_ENV, alarm_event("r-59"))
+        self.assertEqual(result["decision"], "RULE_MATCHED")
+        self.assertNotIn("call", result)
+        shared = result["slack"]
+        self.assertEqual(shared["status"], "SLACK_DRY_RUN")
+        self.assertIn("静観", shared["text"])            # 指示の内容
+        self.assertIn("event_id: r-59", shared["text"])
+        button = done_button(shared["blocks"])
+        self.assertIsNotNone(button)
+        self.assertEqual(_json.loads(button["value"]),
+                         {"event_id": "r-59", "attempt_id": result["attempt_id"]})
+        self.assertEqual(len(self.history.items), 1)     # 判断の記録だけ
+        self.assertEqual(FakeAI.calls, [])               # 指示ありなら AI は使わない
+
+    def test_60_call_message_also_has_button_when_live(self):
+        env = dict(SLACK_ENV, SLACK_MODE="live", SLACK_WEBHOOK_URL=SLACK_URL)
+        result = self.run_env(env, alarm_event("r-60", message="unknown"))
+        self.assertEqual(result["call"]["slack_status"], "SLACK_SENT")
+        posted = self.sent[0]["body"]
+        self.assertIn("text", posted)                    # 通知のプレビュー用の文
+        button = done_button(posted["blocks"])
+        self.assertEqual(_json.loads(button["value"])["event_id"], "r-60")
+
+    def test_61_click_saves_operator_done(self):
+        env = dict(SLACK_ENV, SLACK_MODE="live")
+        result = self.run_env(env, slack_click("r-61", "A#61", base64_body=True))
+        self.assertEqual(result["statusCode"], 200)
+        saved = self.operator_items()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["decision"], "OPERATOR_DONE")
+        self.assertEqual(saved[0]["event_id"], "r-61")
+        self.assertEqual(saved[0]["related_attempt_id"], "A#61")
+        self.assertEqual(saved[0]["slack_user_id"], "U123")
+        self.assertNotIn("search_key", saved[0])
+        # チャンネルにも「誰が完了したか」を返す（response_url）
+        self.assertEqual(self.sent[0]["url"],
+                         "https://hooks.slack.test/actions/RESPONSE-PATH")
+        # 名前（メールアドレスの一部のことがある）は出さず、Slack のメンションで表示させる
+        self.assertIn("<@U123>", self.sent[0]["body"]["text"])
+        self.assertNotIn("yamada", self.sent[0]["body"]["text"])
+        self.assertNotIn("yamada", str(saved[0]))
+
+    def test_62_fake_signature_rejected_nothing_saved(self):
+        result = self.run_env(SLACK_ENV, slack_click(secret="wrong-secret"))
+        self.assertEqual(result["statusCode"], 403)
+        self.assertEqual(self.history.items, [])
+
+    def test_63_old_request_is_rejected(self):
+        # 署名は正しくても 10 分前のリクエスト → 盗んだリクエストの再送を防ぐ
+        old = int(_time.time()) - 600
+        result = self.run_env(SLACK_ENV, slack_click(timestamp=old))
+        self.assertEqual(result["statusCode"], 403)
+        self.assertEqual(self.history.items, [])
+
+    def test_64_double_click_saves_once(self):
+        first = self.run_env(SLACK_ENV, slack_click("r-64", "A#64"))
+        second = self.run_env(SLACK_ENV, slack_click("r-64", "A#64", user="U999"))
+        self.assertEqual(first["statusCode"], 200)
+        self.assertEqual(second["statusCode"], 200)
+        saved = self.operator_items()
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["slack_user_id"], "U123")   # 最初に押した人
+
+    def test_65_without_signing_secret_rejects(self):
+        env = dict(SLACK_ENV, SLACK_SIGNING_SECRET="")
+        result = self.run_env(env, slack_click())
+        self.assertEqual(result["statusCode"], 403)
+        self.assertEqual(self.history.items, [])
+
 if __name__ == "__main__":
     unittest.main()

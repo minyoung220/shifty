@@ -73,7 +73,9 @@ def mask_digits(text):
 
 # 金庫（Secrets Manager）に入れておく値。環境変数のままだと Lambda の設定画面で見えてしまう（2026-12-05）
 # Slack の Webhook URL も知っていれば誰でもチャンネルに投稿できるので同じ金庫に置く（秘密1つ＝月0.4ドルのまま）
-SECRET_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "SLACK_WEBHOOK_URL")
+# Slack の署名用の秘密（ボタンのリクエストの確認用、2026-12-07）も同じ金庫に置く
+SECRET_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "SLACK_WEBHOOK_URL",
+               "SLACK_SIGNING_SECRET")
 # 一度取り出した値は Lambda が起きている間は覚えておく（毎回金庫を開けない → 速く、呼び出し費用も減る）
 _secret_cache = None
 

@@ -2,7 +2,10 @@
 # 担当者には電話で、ほかのオペレーターには Slack で同じ状況を共有するため（2026-12-05）
 # 電話と同じく、Slack が失敗しても判断・電話・履歴の保存は止めない。
 
+import hashlib
+import hmac
 import json
+import time
 import urllib.error
 import urllib.request
 
@@ -23,6 +26,12 @@ CALL_LABELS = {
 }
 
 
+# 「対応完了」ボタン（2026-12-07）: 押すと Slack が関数URL にボタンの値を送る
+DONE_ACTION_ID = "operator_done"
+# Slack の署名付きリクエストを受け付ける時間（秒）。古いリクエストの再送（リプレイ）を防ぐ
+MAX_REQUEST_AGE = 300
+
+
 def build_message(history_item, summary_text, call_status):
     alarm = history_item.get("alarm", {})
     decision = history_item.get("decision", "")
@@ -35,20 +44,66 @@ def build_message(history_item, summary_text, call_status):
     ])
 
 
+# 指示があるアラーム（電話なし）: オペレーターが手順どおり対応できるように指示を見せる
+def build_rule_message(history_item):
+    alarm = history_item.get("alarm", {})
+    actions = " / ".join(str(rule.get("action", ""))
+                         for rule in history_item.get("matched_rules", []))
+    return "\n".join([
+        f":large_green_circle: [shifty] {alarm.get('target')} のアラーム",
+        f"判断: {DECISION_LABELS['RULE_MATCHED']}",
+        f"指示: {actions}",
+        f"アラーム: {alarm.get('message')}",
+        "確認・対応が終わったら「対応完了」を押してください",
+        f"event_id: {history_item.get('event_id')}",
+    ])
+
+
+# 本文＋「対応完了」ボタン。ボタンの値にアラーム番号と処理番号を入れておく
+# → 押した人がどのアラームかを書かなくても、どの記録への報告かがわかる
+def build_blocks(text, event_id, attempt_id):
+    return [
+        {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}},
+        {"type": "actions", "elements": [{
+            "type": "button",
+            "action_id": DONE_ACTION_ID,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "対応完了"},
+            "value": json.dumps({"event_id": event_id, "attempt_id": attempt_id}),
+        }]},
+    ]
+
+
 # 戻り値: {"status": SLACK_SENT / SLACK_DRY_RUN, "text": 送った（送る）文}
 # 失敗したら例外を投げる → 呼び出し側で捕まえて記録だけする
 def post_summary(history_item, summary_text, call_status, mode):
     text = build_message(history_item, summary_text, call_status)
+    return send(text, history_item, mode)
+
+
+def post_rule(history_item, mode):
+    return send(build_rule_message(history_item), history_item, mode)
+
+
+def send(text, history_item, mode):
+    blocks = build_blocks(text, history_item.get("event_id"),
+                          history_item.get("attempt_id"))
     if mode == "dry_run":
-        return {"status": "SLACK_DRY_RUN", "text": text}
+        return {"status": "SLACK_DRY_RUN", "text": text, "blocks": blocks}
 
     url = phone.get_setting("SLACK_WEBHOOK_URL")
     if not url:
         raise RuntimeError("Slack の設定がありません: SLACK_WEBHOOK_URL")
 
+    # text は通知のプレビュー用、blocks が実際に表示される本文とボタン
+    post_json(url, {"text": text, "blocks": blocks})
+    return {"status": "SLACK_SENT", "text": text, "blocks": blocks}
+
+
+def post_json(url, data):
     request = urllib.request.Request(
         url,
-        data=json.dumps({"text": text}).encode("utf-8"),
+        data=json.dumps(data).encode("utf-8"),
         method="POST",
         headers={"Content-Type": "application/json"},
     )
@@ -60,4 +115,29 @@ def post_summary(history_item, summary_text, call_status, mode):
         raise RuntimeError(f"Slack への送信に失敗: HTTP {error.code}") from None
     except urllib.error.URLError as error:
         raise RuntimeError(f"Slack への接続に失敗: {type(error.reason).__name__}") from None
-    return {"status": "SLACK_SENT", "text": text}
+
+
+# ---------- 「対応完了」ボタンの受信 ----------
+
+# Slack が送ったリクエストか署名で確認（Twilio と同じ考え方、方式は HMAC-SHA256）
+# 署名 = 署名用の秘密で "v0:時刻:本文" を HMAC-SHA256 → "v0=" + 16進数
+def verify_request(body, timestamp, signature, secret, now=None):
+    if not timestamp or not signature or not secret:
+        return False
+    try:
+        sent_at = int(timestamp)
+    except ValueError:
+        return False
+    now = time.time() if now is None else now
+    if abs(now - sent_at) > MAX_REQUEST_AGE:
+        return False
+    base = f"v0:{timestamp}:{body}".encode("utf-8")
+    expected = "v0=" + hmac.new(secret.encode("utf-8"), base,
+                                hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+# 押したことをチャンネルに返す（Slack がリクエストに入れてくる返信用の URL）
+def reply(response_url, text):
+    post_json(response_url, {"response_type": "in_channel",
+                             "replace_original": False, "text": text})

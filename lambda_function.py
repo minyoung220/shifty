@@ -153,8 +153,19 @@ def decide_and_save(event):
     # 9. 必要なら AI 要約 → 担当者に電話（判断の記録はすでに保存済み）
     if notify["mode"] != "off" and phone.should_call(decision, matched_rules):
         result["call"] = request_call(history_item, notify, history_table)
+    # 10. 指示があって電話しないアラーム → 指示と「対応完了」ボタンを Slack に出す（2026-12-07）
+    elif decision == "RULE_MATCHED" and notify["slack_mode"] != "off":
+        result["slack"] = share_rule(history_item, notify["slack_mode"])
 
     return result
+
+
+# Slack が失敗しても判断の記録はすでに保存済みなので、結果に失敗を残すだけ
+def share_rule(history_item, slack_mode):
+    try:
+        return slack.post_rule(history_item, slack_mode)
+    except Exception as error:
+        return {"status": "SLACK_FAILED", "error": str(error)[:200]}
 
 
 # ---------- 担当者への電話 ----------
@@ -501,6 +512,76 @@ def handle_button(event):
     return http_response(200, phone.reply_twiml(reply, language))
 
 
+# ---------- オペレーターの「対応完了」（関数URL を Slack が呼ぶ、2026-12-07） ----------
+
+def handle_slack_action(event):
+    notify = read_notify_settings()
+    headers = event.get("headers") or {}
+
+    # 1. Slack が送った本文（base64 で来ることもある）
+    body = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        body = base64.b64decode(body).decode("utf-8")
+
+    # 2. 本物の Slack か署名と時刻で確認。違えば何も保存せずに拒否
+    if not slack.verify_request(
+            body, headers.get("x-slack-request-timestamp", ""),
+            headers.get("x-slack-signature", ""),
+            phone.get_setting("SLACK_SIGNING_SECRET")):
+        return http_response(403, "forbidden", "text/plain")
+
+    # 3. ボタンの値から、どのアラームのどの処理への報告かを読む
+    try:
+        payload = json.loads(dict(urllib.parse.parse_qsl(body))["payload"])
+        action = payload["actions"][0]
+        target = json.loads(action["value"])
+        event_id, related = target["event_id"], target["attempt_id"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return http_response(400, "bad payload", "text/plain")
+    if action.get("action_id") != slack.DONE_ACTION_ID:
+        return http_response(400, "unknown action", "text/plain")
+
+    # 名前はメールアドレスの一部のことがあるので保存も表示もしない。
+    # ID だけ残し、表示は Slack のメンション（<@ID>）に任せる（2026-12-07）
+    user_id = (payload.get("user") or {}).get("id", "")
+
+    # 4. 完了の記録を新しい履歴として保存。キーを「元の処理番号#done」に固定して、
+    #    2回押されても（2人が押しても）記録は1つだけにする
+    processed_at = datetime.now(timezone.utc).isoformat()
+    item = {
+        "event_id": event_id,
+        "attempt_id": f"{related}#done",
+        "processed_at": processed_at,
+        "actor": "operator",
+        "decision": "OPERATOR_DONE",
+        "related_attempt_id": related,
+        "slack_user_id": user_id,
+    }
+    history_table = boto3.resource("dynamodb").Table("shifty-history")
+    try:
+        history_table.put_item(
+            Item=item,
+            ConditionExpression=(
+                "attribute_not_exists(event_id) "
+                "AND attribute_not_exists(attempt_id)"
+            )
+        )
+        message = f":white_check_mark: <@{user_id}> さんが対応完了を報告しました（event_id: {event_id}）"
+    except Exception as error:
+        if not is_conditional_failure(error):
+            raise
+        message = f"この対応完了はすでに記録されています（event_id: {event_id}）"
+
+    # 5. チャンネルに結果を返す（失敗しても記録は保存済み）
+    if notify["slack_mode"] == "live" and payload.get("response_url"):
+        try:
+            slack.reply(payload["response_url"], message)
+        except Exception as error:
+            print(f"slack reply failed: {str(error)[:200]}")
+
+    return http_response(200, "", "text/plain")
+
+
 # 聞き直し用: この処理について作った電話の要約を履歴から探す
 def find_call_summary(history_table, event_id, attempt_id):
     response = history_table.query(
@@ -520,6 +601,9 @@ def lambda_handler(event, context):
     # インターネット上の宛先（関数URL）から来た要求はボタン結果の処理だけ
     # → 外部からアラームの保存や履歴の照会はできない
     if "http" in (event.get("requestContext") or {}):
+        # Slack の署名ヘッダーがあれば Slack のボタン、なければ Twilio の電話のボタン
+        if "x-slack-signature" in (event.get("headers") or {}):
+            return handle_slack_action(event)
         return handle_button(event)
 
     action = event.get("action")
