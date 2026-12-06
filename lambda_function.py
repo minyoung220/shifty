@@ -13,17 +13,17 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 
-# 시간 문자열을 시간대가 있는 날짜·시각으로 변환
+# 時刻の文字列を、タイムゾーン付きの日時に変換
 def parse_time(value):
     parsed = datetime.fromisoformat(value)
 
     if parsed.tzinfo is None:
-        raise ValueError("시각에는 +09:00 같은 시간대가 필요합니다.")
+        raise ValueError("時刻には +09:00 のようなタイムゾーンが必要です。")
 
     return parsed
 
 
-# 호스트와 알람 문구가 지시에 맞는지 확인
+# ホストとアラーム文が指示に当てはまるか確認
 def matches_rule(alarm, rule):
     same_host = alarm["target"] == rule["target"]
     contains_keyword = rule["keyword"] in alarm["message"]
@@ -31,34 +31,34 @@ def matches_rule(alarm, rule):
     return same_host and contains_keyword
 
 
-# 알람 발생 시각이 지시의 유효기간 안인지 확인
+# アラームの発生時刻が指示の有効期間内か確認
 def is_rule_active(occurred_at, rule):
     start = parse_time(rule["valid_from"])
     end = parse_time(rule["valid_until"])
 
     if start >= end:
-        raise ValueError("지시의 종료 시각은 시작 시각보다 뒤여야 합니다.")
+        raise ValueError("指示の終了時刻は開始時刻より後である必要があります。")
 
     return start <= occurred_at < end
 
 
-# 알람 내용 식별자: "job testjob231", "JOB: ABC_01", "ジョブ xyz-9" 같은 표기
-# job/ジョブ 뒤에 공백이나 콜론이 오고, 영문·숫자·_·- 3글자 이상
+# アラーム内の識別子: "job testjob231"、"JOB: ABC_01"、"ジョブ xyz-9" のような表記
+# job/ジョブ の後に空白かコロンが来て、英数字・_・- が3文字以上
 ALARM_ID_PATTERN = re.compile(
     r"(?:\bjob|ジョブ)(?:\s*[:：]\s*|\s+)([A-Za-z0-9_\-]{3,})",
     re.IGNORECASE
 )
-# 문구에서 지울 것: 9:00, 12:21:05 같은 시각
+# 文から消すもの: 9:00、12:21:05 のような時刻
 TIME_PATTERN = re.compile(r"\d{1,2}:\d{2}(?::\d{2})?")
-# 문구에서 숫자만 바꿀 것: 91%, 93.5 % → N%
+# 文の数字だけを置き換えるもの: 91%、93.5 % → N%
 PERCENT_PATTERN = re.compile(r"\d+(?:\.\d+)?\s*%")
-# 검색 열쇠로 쓸 문구의 최대 길이 (DynamoDB 키 크기 제한 대비)
+# 検索キーに使う文の最大長（DynamoDB のキーサイズ制限への備え）
 MAX_KEY_MESSAGE_LENGTH = 300
 
 
-# 비슷한 알람끼리 같은 값이 나오도록 검색 열쇠를 만듦
-# ② 알람 내용에 식별자가 있으면  → id:식별자
-# ④ 없으면 (예비)                → msg:호스트|시각·퍼센트를 정리한 문구
+# 似たアラーム同士で同じ値になるように検索キーを作る
+# ② アラーム内に識別子があれば  → id:識別子
+# ④ なければ（予備）            → msg:ホスト|時刻・パーセントを整えた文
 def make_search_key(alarm):
     message = alarm["message"]
 
@@ -68,39 +68,39 @@ def make_search_key(alarm):
 
     cleaned = TIME_PATTERN.sub("", message)
     cleaned = PERCENT_PATTERN.sub("N%", cleaned)
-    cleaned = " ".join(cleaned.split())   # 여러 공백을 하나로
-    cleaned = cleaned.strip(" ·-|")       # 시각을 지우고 남은 구분 기호 정리
+    cleaned = " ".join(cleaned.split())   # 連続した空白を1つに
+    cleaned = cleaned.strip(" ·-|")       # 時刻を消した後に残る区切り記号を整理
     cleaned = cleaned[:MAX_KEY_MESSAGE_LENGTH]
 
     return f"msg:{alarm['target']}|{cleaned}"
 
 
-# 알람을 판단하고 처리 이력을 새로 저장 (기존 기능 + 검색 열쇠 저장)
+# アラームを判断し、処理履歴を新しく保存（検索キーも一緒に保存）
 def decide_and_save(event):
-    # 1. 입력 알람과 발생 시각 읽기
+    # 1. 入力のアラームと発生時刻を読む
     alarm = event["alarm"]
     occurred_at = parse_time(alarm["occurred_at"])
-    # 전화 설정이 잘못됐으면 저장하기 전에 멈춤
+    # 電話の設定が間違っていれば、保存する前に止める
     notify = read_notify_settings()
 
     dynamodb = boto3.resource("dynamodb")
     rules_table = dynamodb.Table("sherpa-rules")
     history_table = dynamodb.Table("shifty-history")
 
-    # 2. 해당 호스트의 대응 지시 조회
+    # 2. そのホストの対応指示を照会
     response = rules_table.query(
         KeyConditionExpression=Key("target").eq(alarm["target"]),
         ConsistentRead=True
     )
 
-    # 아직 다음 페이지 조회는 구현하지 않았으므로
-    # 일부 규칙만 읽은 상태에서 판단을 완료하지 않음
+    # 次ページの照会はまだ実装していないため、
+    # 一部の指示だけを読んだ状態では判断を完了しない
     if response.get("LastEvaluatedKey"):
         raise RuntimeError(
-            "규칙 조회가 끝나지 않았습니다. 다음 페이지 조회 구현이 필요합니다."
+            "指示の照会が終わっていません。次ページの照会の実装が必要です。"
         )
 
-    # 3. 호스트·문구·유효기간이 맞는 지시 찾기
+    # 3. ホスト・文・有効期間が合う指示を探す
     matched_rules = []
 
     for rule in response["Items"]:
@@ -108,17 +108,17 @@ def decide_and_save(event):
             if is_rule_active(occurred_at, rule):
                 matched_rules.append(rule)
 
-    # 4. 판단 결과 정하기
+    # 4. 判断結果を決める
     if matched_rules:
         decision = "RULE_MATCHED"
     else:
         decision = "NO_APPLICABLE_RULE"
 
-    # 5. 처리 시각과 이번 처리 시도의 고유번호 만들기
+    # 5. 処理時刻と、今回の処理の固有番号を作る
     processed_at = datetime.now(timezone.utc).isoformat()
     attempt_id = f"{processed_at}#{uuid4()}"
 
-    # 6. 당시 알람과 적용 지시를 포함한 기록 만들기
+    # 6. その時点のアラームと適用した指示を含む記録を作る
     history_item = {
         "event_id": alarm["event_id"],
         "attempt_id": attempt_id,
@@ -130,8 +130,8 @@ def decide_and_save(event):
         "search_key": make_search_key(alarm)
     }
 
-    # 7. 기존 기록을 덮어쓰지 않는 조건으로 저장
-    # 저장에 실패하면 오류가 발생하며 아래 성공 결과는 반환하지 않음
+    # 7. 既存の記録を上書きしない条件で保存
+    # 保存に失敗するとエラーになり、下の成功結果は返さない
     history_table.put_item(
         Item=history_item,
         ConditionExpression=(
@@ -140,7 +140,7 @@ def decide_and_save(event):
         )
     )
 
-    # 8. 저장 성공 후 결과 만들기
+    # 8. 保存に成功した後で結果を作る
     result = {
         "event_id": alarm["event_id"],
         "attempt_id": attempt_id,
@@ -150,40 +150,40 @@ def decide_and_save(event):
         "history_saved": True
     }
 
-    # 9. 필요하면 AI 요약 → 담당자 전화 (판단 기록은 이미 저장됨)
+    # 9. 必要なら AI 要約 → 担当者に電話（判断の記録はすでに保存済み）
     if notify["mode"] != "off" and phone.should_call(decision, matched_rules):
         result["call"] = request_call(history_item, notify, history_table)
 
     return result
 
 
-# ---------- 담당자 전화 ----------
+# ---------- 担当者への電話 ----------
 
-# NOTIFY_MODE: off(기본, 전화 안 함) / dry_run(통화 내용만 만듦) / live(실제 발신)
+# NOTIFY_MODE: off（既定、電話しない）/ dry_run（通話内容だけ作る）/ live（実際に発信）
 NOTIFY_MODES = ("off", "dry_run", "live")
 
 
 def read_notify_settings():
     mode = os.environ.get("NOTIFY_MODE", "off")
     if mode not in NOTIFY_MODES:
-        raise ValueError(f"NOTIFY_MODE는 {NOTIFY_MODES} 중 하나여야 합니다.")
-    # Slack은 전화와 따로 켜고 끔 → 전화는 연습(dry_run)인 채로 Slack만 실제 시험 가능
+        raise ValueError(f"NOTIFY_MODE は {NOTIFY_MODES} のいずれかである必要があります。")
+    # Slack は電話と別にオン・オフ → 電話は練習（dry_run）のまま Slack だけ本番で試せる
     slack_mode = os.environ.get("SLACK_MODE", "dry_run")
     if slack_mode not in slack.SLACK_MODES:
-        raise ValueError(f"SLACK_MODE는 {slack.SLACK_MODES} 중 하나여야 합니다.")
+        raise ValueError(f"SLACK_MODE は {slack.SLACK_MODES} のいずれかである必要があります。")
 
     return {
         "mode": mode,
         "slack_mode": slack_mode,
         "language": os.environ.get("SAY_LANGUAGE", "ja-JP"),
-        # 담당자가 누른 버튼을 받을 주소 (Lambda 함수 URL)
-        # 앞뒤 빈칸 제거: 2026-12-02 빈칸 한 칸으로 11100 오류가 났었음
+        # 担当者が押したボタンを受け取る宛先（Lambda 関数URL）
+        # 前後の空白を削除: 2026-12-02 に空白1つで 11100 エラーが起きた
         "callback_url": os.environ.get(
             "CALLBACK_URL", "https://example.invalid/shifty-callback").strip(),
     }
 
 
-# 요약에 참고할 비슷한 과거 알람 (방금 저장한 이번 기록은 뺌)
+# 要約の参考にする似た過去のアラーム（今保存したばかりの今回の記録は除く）
 def recent_similar(history_table, search_key, current_attempt_id):
     response = history_table.query(
         IndexName=SEARCH_INDEX_NAME,
@@ -196,11 +196,11 @@ def recent_similar(history_table, search_key, current_attempt_id):
     return items[:ai_summary.MAX_PAST_CASES]
 
 
-# AI 요약을 만들고 전화를 건 뒤, 그 사실을 이력에 따로 한 줄 남김
+# AI 要約を作って電話をかけ、そのことを履歴に別の1行として残す
 def request_call(history_item, notify, history_table):
-    # 1. 비슷한 과거 사례 (색인이 없거나 실패해도 전화는 진행)
+    # 1. 似た過去事例（索引がない・失敗した場合も電話は続ける）
     similar_error = None
-    started = time.perf_counter()  # 콜드 스타트 지연 조사용 (2026-12-04)
+    started = time.perf_counter()  # コールドスタートの遅延調査用（2026-12-04）
     try:
         similar = recent_similar(
             history_table, history_item["search_key"],
@@ -210,12 +210,12 @@ def request_call(history_item, notify, history_table):
         similar_error = type(error).__name__
     print(f"similar timing: {time.perf_counter() - started:.2f}s")
 
-    # 2. AI 요약 (실패하면 정해진 문장)
+    # 2. AI 要約（失敗したら定型文）
     summary = ai_summary.summarize(
         history_item["alarm"], history_item["decision"],
         history_item["matched_rules"], similar, notify["language"])
 
-    # 3. 통화 순서 만들기 → 전화 걸기
+    # 3. 通話の台本を作る → 電話をかける
     twiml = phone.build_twiml(
         summary["text"], notify["callback_url"],
         history_item["event_id"], history_item["attempt_id"],
@@ -230,7 +230,7 @@ def request_call(history_item, notify, history_table):
         call_error = phone.mask_digits(str(error))[:300]
         status = "CALL_FAILED"
 
-    # 3-2. 운영자 Slack 채널에 상황 공유 (실패해도 전화 기록 저장은 계속)
+    # 3-2. オペレーターの Slack チャンネルに状況を共有（失敗しても電話の記録の保存は続ける）
     slack_result = {}
     slack_error = None
     if notify["slack_mode"] != "off":
@@ -240,7 +240,7 @@ def request_call(history_item, notify, history_table):
         except Exception as error:
             slack_error = str(error)[:200]
 
-    # 4. 전화 기록을 새 이력으로 저장 (검색 열쇠가 없으므로 비슷한 알람 검색에 섞이지 않음)
+    # 4. 電話の記録を新しい履歴として保存（検索キーがないので類似アラーム検索には混ざらない）
     processed_at = datetime.now(timezone.utc).isoformat()
     call_item = {
         "event_id": history_item["event_id"],
@@ -291,40 +291,40 @@ def request_call(history_item, notify, history_table):
     return result
 
 
-# 한 번에 돌려줄 이력 건수 (기본값과 최대값)
+# 一度に返す履歴の件数（既定値と最大値）
 DEFAULT_HISTORY_LIMIT = 10
 MAX_HISTORY_LIMIT = 50
 
 
-# 조회 건수가 1~50 사이의 정수인지 확인
+# 照会件数が 1〜50 の整数か確認
 def read_limit(event):
     limit = event.get("limit", DEFAULT_HISTORY_LIMIT)
 
-    # True/False도 파이썬에서는 정수로 취급되므로 따로 막음
+    # True/False も Python では整数として扱われるので別に防ぐ
     if isinstance(limit, bool) or not isinstance(limit, int):
-        raise ValueError("limit은 정수여야 합니다.")
+        raise ValueError("limit は整数である必要があります。")
 
     if limit < 1 or limit > MAX_HISTORY_LIMIT:
-        raise ValueError(f"limit은 1~{MAX_HISTORY_LIMIT} 사이여야 합니다.")
+        raise ValueError(f"limit は 1〜{MAX_HISTORY_LIMIT} の範囲である必要があります。")
 
     return limit
 
 
-# 알람 번호로 처리 이력을 조회 (읽기만 하고 아무것도 저장하지 않음)
+# アラーム番号で処理履歴を照会（読むだけで何も保存しない）
 def get_history(event):
-    # 1. 알람 번호와 조회 건수 읽기
+    # 1. アラーム番号と照会件数を読む
     event_id = event.get("event_id")
 
     if not isinstance(event_id, str) or not event_id:
-        raise ValueError("event_id가 필요합니다.")
+        raise ValueError("event_id が必要です。")
 
     limit = read_limit(event)
 
-    # 이력 보관함만 사용 (규칙 보관함은 열지 않음)
+    # 履歴テーブルだけを使う（指示テーブルは開かない）
     history_table = boto3.resource("dynamodb").Table("shifty-history")
 
-    # 2. 전체 Scan 대신 알람 번호(event_id)로 Query
-    #    최신 처리 시도가 먼저 나오도록 정렬 키를 거꾸로 읽음
+    # 2. 全件 Scan ではなくアラーム番号（event_id）で Query
+    #    最新の処理が先に出るようにソートキーを逆順で読む
     query_args = {
         "KeyConditionExpression": Key("event_id").eq(event_id),
         "Limit": limit,
@@ -332,8 +332,8 @@ def get_history(event):
         "ConsistentRead": True
     }
 
-    # 3. 다음 페이지 요청이면, 지난번 마지막 처리 번호 다음부터 읽음
-    #    event_id는 요청 값을 쓰므로 다른 알람의 이력으로 넘어가지 않음
+    # 3. 次ページの要求なら、前回の最後の処理番号の次から読む
+    #    event_id は要求の値を使うので、ほかのアラームの履歴には移らない
     next_token = event.get("next_token")
 
     if next_token:
@@ -344,7 +344,7 @@ def get_history(event):
 
     response = history_table.query(**query_args)
 
-    # 4. 더 읽을 이력이 남아 있으면 다음 페이지 표시를 돌려줌
+    # 4. まだ読む履歴が残っていれば、次ページの目印を返す
     last_key = response.get("LastEvaluatedKey")
 
     if last_key:
@@ -352,7 +352,7 @@ def get_history(event):
     else:
         next_token = None
 
-    # 5. 조회 결과 반환 (새 이력은 저장하지 않았음)
+    # 5. 照会結果を返す（新しい履歴は保存していない）
     return {
         "event_id": event_id,
         "count": len(response["Items"]),
@@ -362,50 +362,50 @@ def get_history(event):
     }
 
 
-# 검색 열쇠로 찾는 색인 (shifty-history 테이블 안의 GSI)
+# 検索キーで探す索引（shifty-history テーブル内の GSI）
 SEARCH_INDEX_NAME = "search_key-index"
 
 
-# 색인의 다음 페이지 표시는 키가 4개라 글자 하나로 묶어서 주고받음
+# 索引の次ページの目印はキーが4つあるので、1つの文字列にまとめてやり取りする
 def encode_token(last_key):
     raw = json.dumps(last_key, ensure_ascii=False).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii")
 
 
-# 받은 표시를 되돌리고, 다른 검색 열쇠의 표시면 거절
+# 受け取った目印を元に戻し、ほかの検索キーの目印なら拒否
 def decode_token(token, search_key):
     try:
         last_key = json.loads(base64.urlsafe_b64decode(token.encode("ascii")))
     except (ValueError, UnicodeError):
-        raise ValueError("next_token 형식이 올바르지 않습니다.")
+        raise ValueError("next_token の形式が正しくありません。")
 
     expected = {"search_key", "processed_at", "event_id", "attempt_id"}
     if not isinstance(last_key, dict) or set(last_key) != expected:
-        raise ValueError("next_token 형식이 올바르지 않습니다.")
+        raise ValueError("next_token の形式が正しくありません。")
 
     if last_key["search_key"] != search_key:
-        raise ValueError("next_token이 이번 알람의 검색 결과가 아닙니다.")
+        raise ValueError("next_token が今回のアラームの検索結果のものではありません。")
 
     return last_key
 
 
-# 알람 내용을 붙여넣으면 비슷한 과거 알람의 처리 이력을 조회 (저장 없음)
+# アラームの内容を貼り付けると、似た過去のアラームの処理履歴を照会（保存なし）
 def find_similar(event):
-    # 1. 붙여넣은 알람에서 검색 열쇠 만들기 (저장할 때와 같은 함수)
+    # 1. 貼り付けたアラームから検索キーを作る（保存時と同じ関数）
     alarm = event.get("alarm")
 
     if not isinstance(alarm, dict) or not alarm.get("message"):
-        raise ValueError("alarm.message가 필요합니다.")
+        raise ValueError("alarm.message が必要です。")
     if not alarm.get("target"):
-        raise ValueError("alarm.target이 필요합니다.")
+        raise ValueError("alarm.target が必要です。")
 
     search_key = make_search_key(alarm)
     limit = read_limit(event)
 
     history_table = boto3.resource("dynamodb").Table("shifty-history")
 
-    # 2. 전체 Scan 대신 검색 열쇠 색인으로 Query, 최신 처리 먼저
-    #    색인(GSI)은 강한 일관성 읽기를 지원하지 않으므로 ConsistentRead를 쓰지 않음
+    # 2. 全件 Scan ではなく検索キーの索引で Query、最新の処理を先に
+    #    索引（GSI）は強い整合性の読み込みに対応していないので ConsistentRead は使わない
     query_args = {
         "IndexName": SEARCH_INDEX_NAME,
         "KeyConditionExpression": Key("search_key").eq(search_key),
@@ -419,7 +419,7 @@ def find_similar(event):
 
     response = history_table.query(**query_args)
 
-    # 3. 더 남았으면 다음 페이지 표시를 돌려줌
+    # 3. まだ残っていれば次ページの目印を返す
     last_key = response.get("LastEvaluatedKey")
     next_token = encode_token(last_key) if last_key else None
 
@@ -432,7 +432,7 @@ def find_similar(event):
     }
 
 
-# ---------- 담당자 버튼 결과 받기 (함수 URL로 Twilio가 부름) ----------
+# ---------- 担当者のボタン結果の受信（関数URL を Twilio が呼ぶ） ----------
 
 def http_response(status, body, content_type="text/xml"):
     return {"statusCode": status,
@@ -444,21 +444,21 @@ def handle_button(event):
     notify = read_notify_settings()
     language = notify["language"]
 
-    # 1. Twilio가 보낸 값 읽기 (본문이 base64로 올 때도 있음)
+    # 1. Twilio が送った値を読む（本文が base64 で来ることもある）
     body = event.get("body") or ""
     if event.get("isBase64Encoded"):
         body = base64.b64decode(body).decode("utf-8")
     params = dict(urllib.parse.parse_qsl(body, keep_blank_values=True))
     query_string = event.get("rawQueryString", "")
 
-    # 2. 진짜 Twilio가 보낸 건지 도장 확인. 아니면 아무것도 저장하지 않고 거절
+    # 2. 本物の Twilio が送ったものか署名を確認。違えば何も保存せずに拒否
     url = notify["callback_url"] + ("?" + query_string if query_string else "")
     signature = (event.get("headers") or {}).get("x-twilio-signature", "")
     if not phone.verify_signature(url, params, signature,
                                   phone.get_setting("TWILIO_AUTH_TOKEN")):
         return http_response(403, "forbidden", "text/plain")
 
-    # 3. 어느 알람에 대한 답인지 (주문번호)
+    # 3. どのアラームへの返事か（注文番号）
     query = dict(urllib.parse.parse_qsl(query_string))
     event_id = query.get("event_id")
     attempt_id = query.get("attempt_id")
@@ -468,13 +468,13 @@ def handle_button(event):
     history_table = boto3.resource("dynamodb").Table("shifty-history")
     digits = params.get("Digits", "")
 
-    # 4. 9(다시 듣기)나 모르는 버튼 → 저장 없이 요약을 다시 읽어 줌
+    # 4. 9（聞き直し）や知らないボタン → 保存せずに要約をもう一度読む
     if digits not in phone.BUTTON_RESULTS:
         summary = find_call_summary(history_table, event_id, attempt_id)
         return http_response(200, phone.build_twiml(
             summary, notify["callback_url"], event_id, attempt_id, language))
 
-    # 5. 1·2·무응답 → 담당자 답을 새 이력으로 저장 (기존 기록은 건드리지 않음)
+    # 5. 1・2・無応答 → 担当者の返事を新しい履歴として保存（既存の記録には触れない）
     decision, replies = phone.BUTTON_RESULTS[digits]
     processed_at = datetime.now(timezone.utc).isoformat()
     item = {
@@ -501,7 +501,7 @@ def handle_button(event):
     return http_response(200, phone.reply_twiml(reply, language))
 
 
-# 다시 듣기용: 이 처리에 대해 만들었던 전화 요약을 이력에서 찾음
+# 聞き直し用: この処理について作った電話の要約を履歴から探す
 def find_call_summary(history_table, event_id, attempt_id):
     response = history_table.query(
         KeyConditionExpression=Key("event_id").eq(event_id),
@@ -515,10 +515,10 @@ def find_call_summary(history_table, event_id, attempt_id):
     return "要約が見つかりません。"
 
 
-# 요청 종류에 따라 조회 또는 판단·저장으로 나눔
+# 要求の種類によって、照会か判断・保存かに分ける
 def lambda_handler(event, context):
-    # 인터넷 주소(함수 URL)로 온 요청은 버튼 결과 처리만 함
-    # → 외부에서 알람 저장이나 이력 조회는 할 수 없음
+    # インターネット上の宛先（関数URL）から来た要求はボタン結果の処理だけ
+    # → 外部からアラームの保存や履歴の照会はできない
     if "http" in (event.get("requestContext") or {}):
         return handle_button(event)
 
@@ -530,8 +530,72 @@ def lambda_handler(event, context):
     if action == "find_similar":
         return find_similar(event)
 
-    # 조회 요청의 오타가 판단·저장으로 흘러가 이력이 생기지 않도록 막음
+    # 照会要求の打ち間違いが判断・保存に流れて履歴ができないように防ぐ
     if action is not None:
-        raise ValueError(f"알 수 없는 action입니다: {action}")
+        raise ValueError(f"不明な action です: {action}")
+
+    # 要求番号があれば（＝AWS 上で実行）、再試行が来ても1回だけ処理
+    request_id = getattr(context, "aws_request_id", None)
+    if request_id:
+        return run_once(request_id, event)
 
     return decide_and_save(event)
+
+
+# ---------- 冪等性: 同じ要求は1回だけ ----------
+# 非同期の再試行は同じ要求番号（aws_request_id）で再び来る。
+# 処理の前に「開始」の印、終わったら「完了」の印を付ける（どちらも上書き禁止）。
+# 印のキーは "request#要求番号" なので、アラーム履歴の照会や類似アラーム検索には混ざらない。
+
+def is_conditional_failure(error):
+    # 上書き禁止の条件に引っかかって保存が拒否されたエラーか
+    code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code")
+    return code == "ConditionalCheckFailedException"
+
+
+def put_stamp(table, request_id, step, event):
+    table.put_item(
+        Item={
+            "event_id": f"request#{request_id}",
+            "attempt_id": step,
+            "actor": "shifty-idempotency",
+            "stamped_at": datetime.now(timezone.utc).isoformat(),
+            "alarm_event_id": (event.get("alarm") or {}).get("event_id"),
+        },
+        ConditionExpression=(
+            "attribute_not_exists(event_id) "
+            "AND attribute_not_exists(attempt_id)"
+        )
+    )
+
+
+def run_once(request_id, event):
+    table = boto3.resource("dynamodb").Table("shifty-history")
+
+    # 1. 開始の印。すでにあれば再試行で来た要求
+    try:
+        put_stamp(table, request_id, "START", event)
+    except Exception as error:
+        if not is_conditional_failure(error):
+            raise
+        stamps = table.query(
+            KeyConditionExpression=Key("event_id").eq(f"request#{request_id}"),
+            ConsistentRead=True
+        )["Items"]
+        # 1-1. 完了の印もある → すでに終わった要求。何もしない（電話の重複を防ぐ）
+        if any(s["attempt_id"] == "DONE" for s in stamps):
+            print(f"duplicate request skipped: {request_id}")
+            return {"duplicate": True, "request_id": request_id}
+        # 1-2. 開始だけある → 前回は途中で止まった。電話が出たかわからないので
+        #      自動ではやり直さずにエラー → 再試行を使い切った後、DLQ で人が判断
+        raise RuntimeError(
+            f"要求 {request_id} の前回の処理が途中で止まっています。"
+            "電話の重複を防ぐため、自動では再処理しません（DLQ を確認）。"
+        ) from None
+
+    # 2. 本来の処理（判断・保存・電話）
+    result = decide_and_save(event)
+
+    # 3. 完了の印
+    put_stamp(table, request_id, "DONE", event)
+    return result

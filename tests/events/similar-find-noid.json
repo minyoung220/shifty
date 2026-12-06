@@ -2,6 +2,6 @@
   "action": "find_similar",
   "alarm": {
     "target": "test-db-01",
-    "message": "DB 서버 suspend down · 12:21"
+    "message": "DBサーバー suspend down · 12:21"
   }
 }

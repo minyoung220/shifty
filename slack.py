@@ -1,14 +1,14 @@
-# 운영자들이 보는 Slack 채널에 알람 상황 요약을 올린다 (Incoming Webhook).
-# 담당자는 전화로, 다른 운영자는 Slack으로 같은 상황을 공유하기 위함 (2026-12-05)
-# 전화와 마찬가지로 Slack이 실패해도 판단·전화·이력 저장은 멈추지 않는다.
+# オペレーターが見る Slack チャンネルにアラームの状況要約を投稿する（Incoming Webhook）。
+# 担当者には電話で、ほかのオペレーターには Slack で同じ状況を共有するため（2026-12-05）
+# 電話と同じく、Slack が失敗しても判断・電話・履歴の保存は止めない。
 
 import json
 import urllib.error
 import urllib.request
 
-import phone  # 웹훅 주소도 Twilio 비밀과 같은 금고에서 꺼냄
+import phone  # Webhook URL も Twilio の秘密と同じ金庫から取り出す
 
-# off = 안 보냄 / dry_run = 보낼 내용만 돌려줌 / live = 실제 전송
+# off = 送らない / dry_run = 送る内容だけ返す / live = 実際に送信
 SLACK_MODES = ("off", "dry_run", "live")
 
 DECISION_LABELS = {
@@ -35,8 +35,8 @@ def build_message(history_item, summary_text, call_status):
     ])
 
 
-# 반환: {"status": SLACK_SENT / SLACK_DRY_RUN, "text": 보낸(보낼) 문장}
-# 실패하면 예외를 던짐 → 부르는 쪽에서 잡아서 기록만 함
+# 戻り値: {"status": SLACK_SENT / SLACK_DRY_RUN, "text": 送った（送る）文}
+# 失敗したら例外を投げる → 呼び出し側で捕まえて記録だけする
 def post_summary(history_item, summary_text, call_status, mode):
     text = build_message(history_item, summary_text, call_status)
     if mode == "dry_run":
@@ -44,7 +44,7 @@ def post_summary(history_item, summary_text, call_status, mode):
 
     url = phone.get_setting("SLACK_WEBHOOK_URL")
     if not url:
-        raise RuntimeError("Slack 설정이 없습니다: SLACK_WEBHOOK_URL")
+        raise RuntimeError("Slack の設定がありません: SLACK_WEBHOOK_URL")
 
     request = urllib.request.Request(
         url,
@@ -56,8 +56,8 @@ def post_summary(history_item, summary_text, call_status, mode):
         with urllib.request.urlopen(request, timeout=5) as response:
             response.read()
     except urllib.error.HTTPError as error:
-        # 웹훅 주소(비밀)가 기록에 남지 않도록 상태 코드만 남김
-        raise RuntimeError(f"Slack 전송 실패: HTTP {error.code}") from None
+        # Webhook URL（秘密）が記録に残らないように、ステータスコードだけを残す
+        raise RuntimeError(f"Slack への送信に失敗: HTTP {error.code}") from None
     except urllib.error.URLError as error:
-        raise RuntimeError(f"Slack 연결 실패: {type(error.reason).__name__}") from None
+        raise RuntimeError(f"Slack への接続に失敗: {type(error.reason).__name__}") from None
     return {"status": "SLACK_SENT", "text": text}

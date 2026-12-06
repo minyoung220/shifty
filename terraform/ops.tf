@@ -1,8 +1,8 @@
-# shifty 운영 장치 (2026-12-04~05 콘솔에서 만든 것을 그대로 옮김)
-# prevent_destroy: 실수로 terraform destroy 해도 지워지지 않게 막음
+# shifty の運用の仕組み（2026-12-04〜05 にコンソールで作ったものをそのまま移した）
+# prevent_destroy: 誤って terraform destroy しても削除されないように防ぐ
 
-# ---------- 알림 받을 곳 (SNS) ----------
-# 메일 구독은 "구독 확인" 클릭이 필요해서 코드로 관리하지 않음 (콘솔에서 확인 완료)
+# ---------- 通知先（SNS） ----------
+# メールの購読は「購読の確認」のクリックが必要なのでコードでは管理しない（コンソールで確認済み）
 resource "aws_sns_topic" "alerts" {
   name = "shifty-alerts"
 
@@ -11,8 +11,8 @@ resource "aws_sns_topic" "alerts" {
   }
 }
 
-# ---------- 람다 오류 알람 ----------
-# 5분 동안 오류가 1건이라도 나면 ALARM → SNS 메일
+# ---------- Lambda のエラー通知 ----------
+# 5分間にエラーが1件でも出たら ALARM → SNS メール
 resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   alarm_name        = "shifty-lambda-errors"
   alarm_description = "shifty Lambda (sherpa-rule-test) でエラーが1件以上発生。CloudWatch Logs を確認してください。"
@@ -29,7 +29,7 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   datapoints_to_alarm = 1
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
-  # 람다가 한 번도 안 돌면 데이터가 없음 → 그건 정상(良好)으로 봄
+  # Lambda が一度も動かなければデータがない → それは正常（良好）とみなす
   treat_missing_data = "notBreaching"
 
   alarm_actions = [aws_sns_topic.alerts.arn]
@@ -39,12 +39,12 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
   }
 }
 
-# ---------- 실패한 알람 보관함 (DLQ) ----------
+# ---------- 失敗したアラームの保管場所（DLQ） ----------
 resource "aws_sqs_queue" "alarm_dlq" {
   name = "shifty-alarm-dlq"
-  # 원인을 고치고 다시 처리할 시간을 벌기 위해 최대치(14일) 보관
+  # 原因を直して再処理する時間を確保するため、最大（14日）保管
   message_retention_seconds = 1209600
-  # 콘솔 새 기본값 1MB. 안 적으면 Terraform이 옛 기본값 256KB로 바꾸려 함 (2026-12-05 plan에서 발견)
+  # コンソールの新しい既定値は 1MB。書かないと Terraform が古い既定値 256KB に戻そうとする（2026-12-05 の plan で発見）
   max_message_size        = 1048576
   sqs_managed_sse_enabled = true
 
@@ -53,7 +53,7 @@ resource "aws_sqs_queue" "alarm_dlq" {
   }
 }
 
-# 람다를 비동기로 불렀다가 재시도(2번)까지 실패하면 보관함으로
+# Lambda を非同期で呼び、再試行（2回）まで失敗したら保管場所へ
 resource "aws_lambda_function_event_invoke_config" "on_failure" {
   function_name          = var.function_name
   maximum_retry_attempts = 2
@@ -65,8 +65,8 @@ resource "aws_lambda_function_event_invoke_config" "on_failure" {
   }
 }
 
-# ---------- 비밀 금고 (껍데기만) ----------
-# 값(Twilio 토큰, Slack 웹훅)은 코드·상태 파일에 남기지 않으려고 Terraform으로 관리하지 않음
+# ---------- 秘密の金庫（入れ物だけ） ----------
+# 値（Twilio のトークン、Slack の Webhook）はコードや状態ファイルに残さないよう、Terraform では管理しない
 resource "aws_secretsmanager_secret" "notify" {
   name = "shifty/twilio"
 

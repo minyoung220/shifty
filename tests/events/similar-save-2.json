@@ -3,7 +3,7 @@
     "event_id": "demo-similar-002",
     "target": "test-mail-01",
     "severity": "moderate",
-    "message": "JOB TESTJOB231 지연메일발송 디스크 93% 10:15",
+    "message": "JOB TESTJOB231 遅延メール送信 ディスク 93% 10:15",
     "occurred_at": "2026-11-30T10:15:00+09:00"
   }
 }

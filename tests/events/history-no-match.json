@@ -3,7 +3,7 @@
     "event_id": "demo-history-002",
     "target": "test-db-01",
     "severity": "moderate",
-    "message": "DB 서버 connection failed",
+    "message": "DBサーバー connection failed",
     "occurred_at": "2026-11-26T22:59:00+09:00"
   }
 }

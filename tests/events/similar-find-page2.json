@@ -2,7 +2,7 @@
   "action": "find_similar",
   "alarm": {
     "target": "test-mail-01",
-    "message": "job testjob231 이상종료"
+    "message": "job testjob231 異常終了"
   },
   "limit": 1,
   "next_token": "PASTE_NEXT_TOKEN_FROM_PAGE1"

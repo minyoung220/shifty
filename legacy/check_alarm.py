@@ -1,48 +1,48 @@
-"""연습용 알람 JSON 파일 하나를 읽고, 필수 항목이 다 있는지 검사한다.
+"""練習用のアラーム JSON ファイルを1つ読み、必須項目がすべてあるか検査する。
 
-사용법:  python check_alarm.py <알람 JSON 파일 경로>
-종료 코드: 0 = 접수 가능 / 1 = 항목 오류 / 2 = 파일·JSON 읽기 오류 또는 사용법 오류
+使い方:  python check_alarm.py <アラーム JSON ファイルのパス>
+終了コード: 0 = 受付可能 / 1 = 項目エラー / 2 = ファイル・JSON の読み込みエラーまたは使い方のエラー
 """
 import json
 import sys
 
-# 이번 실습에서 반드시 있어야 하는 필드 (최종 형식은 다음 실험에서 검토)
+# この実習で必ず必要なフィールド（最終的な形式は次の実験で検討）
 REQUIRED_FIELDS = ["event_id", "target", "severity", "message"]
 ALLOWED_SEVERITIES = ["low", "moderate", "critical"]
 
 
-# ① 파일 읽기: 파일 → 파이썬 데이터로 바꾸는 일만 한다. 검사는 안 한다.
+# ① ファイルの読み込み: ファイル → Python のデータに変えることだけをする。検査はしない。
 def load_alarm(path):
-    """성공하면 (데이터, None), 실패하면 (None, 오류메시지)를 돌려준다."""
+    """成功したら (データ, None)、失敗したら (None, エラーメッセージ) を返す。"""
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f), None
     except FileNotFoundError:
-        return None, f"파일을 찾을 수 없음: {path}"
+        return None, f"ファイルが見つかりません: {path}"
     except UnicodeDecodeError:
-        return None, f"UTF-8로 읽을 수 없는 파일: {path}"
+        return None, f"UTF-8 で読めないファイル: {path}"
     except json.JSONDecodeError as e:
-        return None, f"JSON 형식이 깨짐: {e.lineno}번째 줄 {e.colno}번째 글자 ({e.msg})"
+        return None, f"JSON の形式が壊れています: {e.lineno}行目 {e.colno}文字目 ({e.msg})"
     except OSError as e:
-        return None, f"파일을 열 수 없음: {path} ({e.strerror})"
+        return None, f"ファイルを開けません: {path} ({e.strerror})"
 
 
-# ② 항목 검사: 이미 읽어 온 데이터만 본다. 파일은 모른다.
+# ② 項目の検査: すでに読み込んだデータだけを見る。ファイルのことは知らない。
 def check_fields(data):
-    """문제 목록을 돌려준다. 빈 목록이면 통과."""
+    """問題の一覧を返す。空の一覧なら合格。"""
     if not isinstance(data, dict):
-        return [f"(전체): JSON 객체({{...}})여야 하는데 {type(data).__name__} 형태임"]
+        return [f"(全体): JSON オブジェクト（{{...}}）であるべきところが {type(data).__name__} 型です"]
 
     problems = []
     for field in REQUIRED_FIELDS:
         if field not in data:
-            problems.append(f"{field}: 항목이 없음")
+            problems.append(f"{field}: 項目がありません")
         elif not isinstance(data[field], str):
-            problems.append(f"{field}: 문자열이어야 하는데 {type(data[field]).__name__} 값임")
+            problems.append(f"{field}: 文字列であるべきところが {type(data[field]).__name__} の値です")
         elif data[field].strip() == "":
-            problems.append(f"{field}: 값이 비어 있음")
+            problems.append(f"{field}: 値が空です")
         elif field == "severity" and data[field] not in ALLOWED_SEVERITIES:
-            problems.append(f"severity: 허용하지 않는 값 '{data[field]}'")            
+            problems.append(f"severity: 許可されていない値 '{data[field]}'")            
     return problems
 
 def matches_rule(alarm, rule):
@@ -51,33 +51,33 @@ def matches_rule(alarm, rule):
     return same_host and contains_keyword
 def main():
     if len(sys.argv) != 2:
-        print("사용법: python check_alarm.py <알람 JSON 파일 경로>")
+        print("使い方: python check_alarm.py <アラーム JSON ファイルのパス>")
         return 2
 
     data, error = load_alarm(sys.argv[1])
     if error:
-        print(f"[읽기 오류] {error}")
+        print(f"[読み込みエラー] {error}")
         return 2
 
     problems = check_fields(data)
     if problems:
-        print("[접수 불가]")
+        print("[受付不可]")
         for p in problems:
             print(f"  - {p}")
         return 1
 
-    print("접수 가능")
-    print("알람 내용:", data["message"])
+    print("受付可能")
+    print("アラームの内容:", data["message"])
     rule, rule_error = load_alarm("response_rules.json")
 
     if rule_error:
-        print("지시 조회 실패:", rule_error)
+        print("指示の照会に失敗:", rule_error)
         return 2
 
     if data["target"] == rule["target"] and rule["keyword"] in data["message"]:
-        print("찾은 지시:", rule["action"])
+        print("見つかった指示:", rule["action"])
     else:
-        print("일치하는 지시 없음")
+        print("一致する指示なし")
     return 0
 
 

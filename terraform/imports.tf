@@ -1,6 +1,6 @@
-# 이미 콘솔로 만든 리소스를 위 설계도에 연결 (새로 만들지 않음)
-# terraform plan 결과가 "5 to import, 0 to add, 0 to change, 0 to destroy"면
-# = 콘솔에서 만든 것과 코드가 똑같다는 증명
+# コンソールで作った既存リソースを ops.tf の定義につなげる（新しくは作らない）
+# 2026-12-06: plan「5 to import, 0 to add, 2 to change, 0 to destroy」を確認して apply
+# （2つの変更は実際の動作が変わらないことを CLI で確認済み）→ その後の plan は No changes
 
 import {
   to = aws_sns_topic.alerts

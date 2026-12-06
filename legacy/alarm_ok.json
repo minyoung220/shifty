@@ -2,6 +2,6 @@
   "event_id": "demo-001",
   "target": "test-db-01",
   "severity": "moderate",
-  "message": "DB 서버 suspend down · 12:21",
+  "message": "DBサーバー suspend down · 12:21",
   "ticket_url": ""
 }

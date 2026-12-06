@@ -1,24 +1,24 @@
-# Python 실행 캐시
+# Python の実行キャッシュ
 __pycache__/
 *.py[cod]
 
-# Python 가상환경
+# Python の仮想環境
 .venv/
 venv/
 
-# 로컬 환경변수와 AWS 인증 설정
+# ローカルの環境変数と AWS の認証設定
 .env
 .env.*
 !.env.example
 .aws/
-# 배포용 zip·패키지 (만들 때마다 생김)
+# デプロイ用の zip・パッケージ（作るたびにできる）
 build/
 
-# Terraform 작업 파일 (상태 파일에는 계정 정보가 들어가므로 올리지 않음)
+# Terraform の作業ファイル（状態ファイルにはアカウント情報が入るので公開しない）
 .terraform/
 *.tfstate
 *.tfstate.*
 terraform/*.zip
 
-# 작업 중 백업·초안 (공개 안 함)
+# 作業中のバックアップ・下書き（公開しない）
 drafts/

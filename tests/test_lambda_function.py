@@ -1,6 +1,6 @@
-# lambda_function.py 로컬 검증
-# AWS에 접속하지 않도록 boto3 대신 가짜 DynamoDB를 끼워 넣고 실행한다.
-# 실행: 프로젝트 폴더에서  python -m unittest discover -s tests -v
+# lambda_function.py のローカル検証
+# AWS に接続しないように、boto3 の代わりに偽の DynamoDB を差し込んで実行する。
+# 実行: プロジェクトのフォルダで  python -m unittest discover -s tests -v
 
 import sys
 import types
@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 
-# ---------- 가짜 DynamoDB ----------
+# ---------- 偽の DynamoDB ----------
 
 class FakeKey:
     def __init__(self, name):
@@ -19,7 +19,8 @@ class FakeKey:
 
 
 class ConditionalCheckFailed(Exception):
-    pass
+    # 本物の boto3 のエラーのように response の中にエラーコードを入れる
+    response = {"Error": {"Code": "ConditionalCheckFailedException"}}
 
 
 class FakeTable:
@@ -32,7 +33,7 @@ class FakeTable:
         self.put_calls = 0
 
     def scan(self, **kwargs):
-        raise AssertionError("Scan을 쓰면 안 됩니다.")
+        raise AssertionError("Scan を使ってはいけません。")
 
     def put_item(self, Item, ConditionExpression=None):
         self.put_calls += 1
@@ -40,7 +41,7 @@ class FakeTable:
             same_pk = old[self.partition_key] == Item[self.partition_key]
             same_sk = old[self.sort_key] == Item[self.sort_key]
             if ConditionExpression and same_pk and same_sk:
-                raise ConditionalCheckFailed("이미 있는 기록")
+                raise ConditionalCheckFailed("すでにある記録")
         self.items.append(dict(Item))
 
     def query(self, KeyConditionExpression, Limit=None,
@@ -65,7 +66,7 @@ class FakeTable:
             rows.sort(key=lambda i: i[self.sort_key],
                       reverse=not ScanIndexForward)
 
-        # 지난 페이지 마지막 항목 "다음"부터
+        # 前のページの最後の項目の「次」から
         if ExclusiveStartKey:
             start = ExclusiveStartKey[self.sort_key]
             if ScanIndexForward:
@@ -75,8 +76,8 @@ class FakeTable:
 
         result = {"Items": rows}
 
-        # 실제 DynamoDB처럼 Limit에 닿으면 남은 게 없어도
-        # LastEvaluatedKey를 줄 수 있다
+        # 本物の DynamoDB のように、Limit に達すると残りがなくても
+        # LastEvaluatedKey を返すことがある
         if Limit is not None and len(rows) >= Limit:
             page = rows[:Limit]
             last = page[-1]
@@ -89,13 +90,13 @@ class FakeTable:
             }
         return result
 
-    # 색인(GSI) search_key-index: 파티션 search_key, 정렬 processed_at
-    # 검색 열쇠가 없는 항목은 색인에 들어가지 않음 (실제 GSI와 같음)
+    # 索引（GSI）search_key-index: パーティション search_key、ソート processed_at
+    # 検索キーのない項目は索引に入らない（本物の GSI と同じ）
     def query_index(self, index_name, condition, limit,
                     forward, consistent, start_key):
         assert index_name == "search_key-index"
         if consistent:
-            raise AssertionError("GSI는 ConsistentRead를 지원하지 않습니다.")
+            raise AssertionError("GSI は ConsistentRead に対応していません。")
         _, key_name, key_value = condition
         assert key_name == "search_key"
 
@@ -156,7 +157,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import lambda_function  # noqa: E402
 
 
-# ---------- 공통 준비 ----------
+# ---------- 共通の準備 ----------
 
 RULE = {
     "target": "test-db-01",
@@ -167,7 +168,7 @@ RULE = {
 }
 
 
-def alarm_event(event_id, message="DB 서버 suspend down",
+def alarm_event(event_id, message="DBサーバー suspend down",
                 occurred_at="2026-11-26T22:59:00+09:00",
                 target="test-db-01"):
     return {"alarm": {
@@ -191,7 +192,7 @@ class BaseCase(unittest.TestCase):
         return lambda_function.lambda_handler(event, None)
 
 
-# ---------- 기존 기능: 판단·저장 (회귀 확인) ----------
+# ---------- 既存の機能: 判断・保存（回帰の確認） ----------
 
 class DecideAndSaveTests(BaseCase):
     def test_1_match_saves_history(self):
@@ -200,12 +201,12 @@ class DecideAndSaveTests(BaseCase):
         self.assertTrue(result["history_saved"])
         self.assertEqual(len(self.history.items), 1)
         saved = self.history.items[0]
-        self.assertEqual(saved["alarm"]["message"], "DB 서버 suspend down")
+        self.assertEqual(saved["alarm"]["message"], "DBサーバー suspend down")
         self.assertEqual(saved["matched_rules"][0]["action"], "静観")
 
     def test_2_message_mismatch_saves_history(self):
         result = self.run_handler(
-            alarm_event("e-2", message="DB 서버 connection failed"))
+            alarm_event("e-2", message="DBサーバー connection failed"))
         self.assertEqual(result["decision"], "NO_APPLICABLE_RULE")
         self.assertEqual(len(self.history.items), 1)
 
@@ -222,7 +223,7 @@ class DecideAndSaveTests(BaseCase):
         self.assertEqual(len(self.history.items), 1)
 
 
-# ---------- 새 기능: 알람 번호로 이력 조회 ----------
+# ---------- 機能: アラーム番号で履歴を照会 ----------
 
 class GetHistoryTests(BaseCase):
     def seed(self, event_id, attempt_ids):
@@ -245,16 +246,16 @@ class GetHistoryTests(BaseCase):
         self.assertEqual(result["count"], 2)
         self.assertFalse(result["history_saved"])
         self.assertIsNone(result["next_token"])
-        # 다른 알람 이력은 섞이지 않음
+        # ほかのアラームの履歴は混ざらない
         self.assertTrue(all(i["event_id"] == "e-5" for i in result["items"]))
-        # 최신 처리 시도가 먼저
+        # 最新の処理が先
         self.assertEqual(result["items"][0]["attempt_id"],
                          "2026-11-30T02:00:00+00:00#b")
-        # 저장 0회, 규칙 보관함은 열지 않음
+        # 保存0回、指示テーブルは開かない
         self.assertEqual(self.history.put_calls, 0)
         self.assertEqual(len(self.history.items), before)
         self.assertEqual(self.db.opened, ["shifty-history"])
-        # 기본 조회 건수 10
+        # 既定の照会件数 10
         self.assertEqual(self.history.query_calls[0]["Limit"], 10)
 
     def test_6_pagination_reads_all_without_duplicates(self):
@@ -274,7 +275,7 @@ class GetHistoryTests(BaseCase):
             token = result["next_token"]
             if not token:
                 break
-            self.assertLess(pages, 10, "페이지가 끝나지 않음")
+            self.assertLess(pages, 10, "ページが終わらない")
 
         self.assertEqual(sorted(seen), sorted(ids))
         self.assertEqual(len(seen), len(set(seen)))
@@ -310,7 +311,7 @@ class GetHistoryTests(BaseCase):
         self.assertEqual(self.history.query_calls[0]["Limit"], 50)
 
 
-# ---------- 새 기능: 검색 열쇠 만들기 (② 식별자 + ④ 예비 문구) ----------
+# ---------- 機能: 検索キーを作る（② 識別子 ＋ ④ 予備の文） ----------
 
 MAIL = "test-mail-01"
 
@@ -323,13 +324,13 @@ def key_of(message, target=MAIL):
 class SearchKeyTests(unittest.TestCase):
     def test_10_id_is_extracted(self):
         self.assertEqual(
-            key_of("jp1 job testjob231 지연메일발송 JOB이 이상종료되었습니다. 9:00"),
+            key_of("jp1 job testjob231 遅延メール送信JOBが異常終了しました。 9:00"),
             "id:testjob231")
 
     def test_11_id_case_and_japanese_same_key(self):
         variants = [
-            "JOB testjob231 이상종료",
-            "Job: TESTJOB231 이상종료",
+            "JOB testjob231 異常終了",
+            "Job: TESTJOB231 異常終了",
             "ジョブ testjob231 が異常終了しました",
             "ジョブ：testjob231 異常終了",
         ]
@@ -338,34 +339,34 @@ class SearchKeyTests(unittest.TestCase):
                 self.assertEqual(key_of(message), "id:testjob231")
 
     def test_12_same_id_different_numbers_same_key(self):
-        self.assertEqual(key_of("job testjob231 디스크 91% 12:21"),
-                         key_of("job testjob231 디스크 93% 13:05"))
+        self.assertEqual(key_of("job testjob231 ディスク 91% 12:21"),
+                         key_of("job testjob231 ディスク 93% 13:05"))
 
     def test_13_no_id_uses_message_without_time(self):
-        self.assertEqual(key_of("DB 서버 suspend down · 12:21", "test-db-01"),
-                         "msg:test-db-01|DB 서버 suspend down")
+        self.assertEqual(key_of("DBサーバー suspend down · 12:21", "test-db-01"),
+                         "msg:test-db-01|DBサーバー suspend down")
 
     def test_14_no_id_percent_normalized(self):
-        a = key_of("디스크 사용률 91% 초과 9:00")
-        b = key_of("디스크 사용률 93.5 % 초과 10:30:15")
+        a = key_of("ディスク使用率 91% 超過 9:00")
+        b = key_of("ディスク使用率 93.5 % 超過 10:30:15")
         self.assertEqual(a, b)
-        self.assertEqual(a, f"msg:{MAIL}|디스크 사용률 N% 초과")
+        self.assertEqual(a, f"msg:{MAIL}|ディスク使用率 N% 超過")
 
     def test_15_words_like_job_are_not_ids(self):
-        # "JOB이"(한글 붙음), "jobnet"(공백 없음)은 식별자가 아님
-        self.assertTrue(key_of("JOB이 이상종료되었습니다").startswith("msg:"))
-        self.assertTrue(key_of("jobnet abc123 지연").startswith("msg:"))
+        # "JOBが"（文字が続く）、"jobnet"（空白なし）は識別子ではない
+        self.assertTrue(key_of("JOBが異常終了しました").startswith("msg:"))
+        self.assertTrue(key_of("jobnet abc123 遅延").startswith("msg:"))
 
     def test_16_same_message_other_host_is_different(self):
         self.assertNotEqual(key_of("suspend down", "db-01"),
                             key_of("suspend down", "db-02"))
 
     def test_17_long_message_is_cut(self):
-        key = key_of("가" * 1000)
+        key = key_of("あ" * 1000)
         self.assertEqual(len(key), len(f"msg:{MAIL}|") + 300)
 
 
-# ---------- 새 기능: 비슷한 알람 찾기 ----------
+# ---------- 機能: 類似アラーム検索 ----------
 
 class FindSimilarTests(BaseCase):
     def save(self, event_id, message, target=MAIL):
@@ -378,38 +379,38 @@ class FindSimilarTests(BaseCase):
         return self.run_handler(event)
 
     def test_18_saved_history_has_search_key(self):
-        result = self.save("e-18", "job testjob231 이상종료 9:00")
+        result = self.save("e-18", "job testjob231 異常終了 9:00")
         self.assertEqual(result["search_key"], "id:testjob231")
         self.assertEqual(self.history.items[0]["search_key"], "id:testjob231")
 
     def test_19_finds_other_alarms_with_same_id(self):
-        self.save("e-a", "job testjob231 디스크 91% 9:00")
-        self.save("e-b", "job testjob231 디스크 93% 10:00")
-        self.save("e-c", "job zzz999 이상종료 11:00")
+        self.save("e-a", "job testjob231 ディスク 91% 9:00")
+        self.save("e-b", "job testjob231 ディスク 93% 10:00")
+        self.save("e-c", "job zzz999 異常終了 11:00")
         puts_before = self.history.put_calls
 
-        result = self.find("JOB TESTJOB231 지연메일발송 이상종료 12:00")
+        result = self.find("JOB TESTJOB231 遅延メール送信 異常終了 12:00")
 
         self.assertEqual(result["search_key"], "id:testjob231")
         self.assertEqual(result["count"], 2)
-        # 알람 번호가 달라도 함께 찾음, 최신 먼저
+        # アラーム番号が違っても一緒に見つける、最新が先
         self.assertEqual([i["event_id"] for i in result["items"]],
                          ["e-b", "e-a"])
-        # 조회만 하고 저장 안 함, 규칙 보관함 안 엶
+        # 照会だけで保存しない、指示テーブルは開かない
         self.assertFalse(result["history_saved"])
         self.assertEqual(self.history.put_calls, puts_before)
         self.assertEqual(self.history.query_calls[-1]["IndexName"],
                          "search_key-index")
 
     def test_20_no_id_alarm_found_by_message(self):
-        self.save("e-d", "DB 서버 suspend down · 12:21", target="test-db-01")
-        result = self.find("DB 서버 suspend down · 23:59", target="test-db-01")
+        self.save("e-d", "DBサーバー suspend down · 12:21", target="test-db-01")
+        result = self.find("DBサーバー suspend down · 23:59", target="test-db-01")
         self.assertEqual(result["count"], 1)
         self.assertEqual(result["items"][0]["event_id"], "e-d")
 
     def test_21_pagination_over_index(self):
         for n in range(3):
-            self.save(f"e-p{n}", f"job pagejob1 지연 {n}:00")
+            self.save(f"e-p{n}", f"job pagejob1 遅延 {n}:00")
 
         seen, token, pages = [], None, 0
         while True:
@@ -422,22 +423,22 @@ class FindSimilarTests(BaseCase):
             pages += 1
             if not token:
                 break
-            self.assertLess(pages, 10, "페이지가 끝나지 않음")
+            self.assertLess(pages, 10, "ページが終わらない")
 
         self.assertEqual(seen, ["e-p2", "e-p1", "e-p0"])
 
     def test_22_token_from_other_search_is_rejected(self):
-        self.save("e-x1", "job aaa111 지연")
-        self.save("e-x2", "job aaa111 지연")
+        self.save("e-x1", "job aaa111 遅延")
+        self.save("e-x2", "job aaa111 遅延")
         token = self.find("job aaa111", limit=1)["next_token"]
         self.assertIsNotNone(token)
         with self.assertRaises(ValueError):
             self.find("job bbb222", next_token=token)
         with self.assertRaises(ValueError):
-            self.find("job aaa111", next_token="엉터리")
+            self.find("job aaa111", next_token="でたらめ")
 
     def test_23_unknown_returns_empty(self):
-        result = self.find("job neverseen1 이상종료")
+        result = self.find("job neverseen1 異常終了")
         self.assertEqual(result["count"], 0)
         self.assertIsNone(result["next_token"])
 
@@ -456,14 +457,14 @@ class FindSimilarTests(BaseCase):
 
     def test_25_unknown_action_does_not_save(self):
         event = alarm_event("e-typo")
-        event["action"] = "find_similer"   # 오타
+        event["action"] = "find_similer"   # 打ち間違い
         with self.assertRaises(ValueError):
             self.run_handler(event)
         self.assertEqual(self.history.put_calls, 0)
 
 
-# ---------- 새 기능: AI 요약 + 담당자 전화 ----------
-# 실제 AI·실제 전화는 쓰지 않는다. 가짜 anthropic 모듈과 가짜 urlopen을 끼운다.
+# ---------- 機能: AI 要約 ＋ 担当者への電話 ----------
+# 本物の AI・本物の電話は使わない。偽の anthropic モジュールと偽の urlopen を差し込む。
 
 import io  # noqa: E402
 import json as _json  # noqa: E402
@@ -474,7 +475,7 @@ import phone  # noqa: E402
 
 
 class FakeAI:
-    """가짜 Claude. 받은 요청을 기억하고, 정해진 답이나 오류를 돌려준다."""
+    """偽の Claude。受け取った要求を覚え、決まった答えかエラーを返す。"""
     calls = []
     reply = "テスト要約です。"
     fail = None
@@ -519,7 +520,7 @@ LIVE_ENV = {
     "ONCALL_PHONE_NUMBER": "+819000000000",
 }
 
-CONTACT_RULE = dict(RULE, keyword="disk full", action="담당자 연락")
+CONTACT_RULE = dict(RULE, keyword="disk full", action="担当者に連絡")
 
 
 class CallFlowTests(BaseCase):
@@ -547,7 +548,7 @@ class CallFlowTests(BaseCase):
     def test_27_when_to_call(self):
         self.assertTrue(phone.should_call("NO_APPLICABLE_RULE", []))
         self.assertFalse(phone.should_call("RULE_MATCHED", [{"action": "静観"}]))
-        self.assertTrue(phone.should_call("RULE_MATCHED", [{"action": "담당자 연락"}]))
+        self.assertTrue(phone.should_call("RULE_MATCHED", [{"action": "담당자 연락"}]))  # 韓国語の指示にも対応
         self.assertTrue(phone.should_call("RULE_MATCHED", [{"action": "担当者に連絡"}]))
 
     def test_28_dry_run_no_rule_makes_call_record(self):
@@ -559,7 +560,7 @@ class CallFlowTests(BaseCase):
         self.assertEqual(call["summary_source"], "ai")
         self.assertIn('<Gather numDigits="1"', call["twiml"])
         self.assertIn("event_id=c-28", call["twiml"])
-        # 판단 기록 1 + 전화 기록 1. 전화 기록은 검색 열쇠가 없어 비슷한 알람 검색에 안 섞임
+        # 判断の記録1 ＋ 電話の記録1。電話の記録には検索キーがないので類似アラーム検索に混ざらない
         self.assertEqual(len(self.history.items), 2)
         saved = self.call_items()[0]
         self.assertNotIn("search_key", saved)
@@ -591,7 +592,7 @@ class CallFlowTests(BaseCase):
         self.assertEqual(call["status"], "CALL_DRY_RUN")
 
     def test_39_fallback_has_no_double_period(self):
-        # 알람 문구가 。로 끝나도 예비 문장에 。。이 생기지 않아야 함
+        # アラーム文が「。」で終わっても、定型文に「。。」ができてはいけない
         FakeAI.fail = TimeoutError("slow")
         result = self.run_with_env(
             {"NOTIFY_MODE": "dry_run"},
@@ -668,7 +669,7 @@ class CallFlowTests(BaseCase):
                "ONCALL_PHONE_NUMBER": ""}
 
         def no_network(*args, **kwargs):
-            raise AssertionError("설정이 없으면 네트워크를 쓰면 안 됩니다.")
+            raise AssertionError("設定がなければネットワークを使ってはいけません。")
 
         with mock.patch.object(phone.urllib.request, "urlopen", no_network):
             result = self.run_with_env(
@@ -693,7 +694,7 @@ class CallFlowTests(BaseCase):
         self.assertEqual(result["call"]["similar_count"], 0)
 
 
-# ---------- 담당자 버튼 결과 받기 ----------
+# ---------- 担当者のボタン結果の受信 ----------
 
 import base64 as _b64  # noqa: E402
 import hashlib as _hashlib  # noqa: E402
@@ -760,7 +761,7 @@ class ButtonTests(BaseCase):
         self.assertEqual(self.history.items, [])
 
     def test_44_tampered_alarm_number_rejected(self):
-        # 진짜 도장을 받은 뒤 알람 번호만 바꿔치기 → 거절
+        # 本物の署名を受け取った後、アラーム番号だけすり替える → 拒否
         event = button_request("2")
         event["rawQueryString"] = event["rawQueryString"].replace("b-1", "b-9")
         self.assertEqual(self.press(event)["statusCode"], 403)
@@ -776,7 +777,7 @@ class ButtonTests(BaseCase):
         self.assertEqual(len(self.history.items), 1)
 
     def test_46_http_request_cannot_save_alarm(self):
-        # 인터넷 주소로 알람을 넣어도 판단·저장으로 가지 않음
+        # インターネット上の宛先からアラームを入れても判断・保存には進まない
         event = button_request("2", signature="fake")
         event.update(alarm_event("x-1"))
         self.assertEqual(self.press(event)["statusCode"], 403)
@@ -787,7 +788,7 @@ class ButtonTests(BaseCase):
         self.assertIn('actionOnEmptyResult="true"', twiml)
 
     def test_48_callback_url_spaces_are_removed(self):
-        # 2026-12-02 실제 실수 재현: 환경변수 끝에 빈칸 → 11100 Invalid URL
+        # 2026-12-02 の実際のミスの再現: 環境変数の末尾に空白 → 11100 Invalid URL
         env = dict(BUTTON_ENV, CALLBACK_URL=" https://abc.lambda-url.test/ ")
         with mock.patch.dict(os.environ, env, clear=False):
             self.assertEqual(lambda_function.read_notify_settings()["callback_url"],
@@ -797,7 +798,7 @@ class ButtonTests(BaseCase):
         self.assertEqual(self.history.items[-1]["decision"], "ASSIGNEE_WATCH")
 
 
-# ---------- 비밀값 금고(Secrets Manager) (2026-12-05) ----------
+# ---------- 秘密の金庫（Secrets Manager）（2026-12-05） ----------
 
 class FakeSecretsClient:
     def __init__(self, secret):
@@ -831,11 +832,11 @@ class SecretsTest(unittest.TestCase):
         self.assertEqual(settings["TWILIO_ACCOUNT_SID"], "ACsecret")
         self.assertEqual(settings["TWILIO_AUTH_TOKEN"], "token-secret")
         self.assertEqual(settings["TWILIO_FROM_NUMBER"], "+15550000000")
-        self.assertEqual(client.calls, ["shifty/twilio"])  # 금고는 한 번만 엶
+        self.assertEqual(client.calls, ["shifty/twilio"])  # 金庫は1回だけ開ける
 
     def test_50_without_secret_name_uses_env(self):
         def no_client(service):
-            raise AssertionError("금고 이름이 없으면 금고를 열면 안 됩니다.")
+            raise AssertionError("金庫の名前がなければ金庫を開けてはいけません。")
 
         with mock.patch.dict(os.environ, {"TWILIO_AUTH_TOKEN": "token-env"},
                              clear=False), \
@@ -844,7 +845,7 @@ class SecretsTest(unittest.TestCase):
             self.assertEqual(phone.get_setting("TWILIO_AUTH_TOKEN"), "token-env")
 
 
-# ---------- 운영자 Slack 공유 (2026-12-05) ----------
+# ---------- オペレーターへの Slack 共有（2026-12-05） ----------
 
 import slack  # noqa: E402
 
@@ -863,7 +864,7 @@ class SlackTests(BaseCase):
 
     def test_51_dry_run_by_default_shows_text_without_sending(self):
         def no_network(*args, **kwargs):
-            raise AssertionError("dry_run에서는 Slack으로 보내면 안 됩니다.")
+            raise AssertionError("dry_run では Slack に送ってはいけません。")
 
         with mock.patch.object(slack.urllib.request, "urlopen", no_network):
             result = self.run_with_env(
@@ -923,6 +924,64 @@ class SlackTests(BaseCase):
         with self.assertRaises(ValueError):
             self.run_with_env({"NOTIFY_MODE": "dry_run", "SLACK_MODE": "on"},
                               alarm_event("s-55b"))
+
+
+# ---------- 冪等性: 非同期の再試行（同じ要求番号）が来ても1回だけ処理 ----------
+
+class FakeContext:
+    """Lambda が渡す context の模擬。再試行のときは同じ要求番号が来る。"""
+    def __init__(self, request_id):
+        self.aws_request_id = request_id
+
+
+class IdempotencyTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        FakeAI.calls = []
+        FakeAI.reply = "テスト要約です。"
+        FakeAI.fail = None
+
+    call_items = CallFlowTests.call_items
+
+    def run_ctx(self, event, request_id, env=None):
+        with mock.patch.dict(os.environ, env or {"NOTIFY_MODE": "dry_run"}, clear=False):
+            return lambda_function.lambda_handler(event, FakeContext(request_id))
+
+    def decision_items(self):
+        return [i for i in self.history.items if i.get("actor") == "shifty"]
+
+    def test_56_retry_with_same_request_id_does_not_call_twice(self):
+        first = self.run_ctx(alarm_event("i-56", message="unknown"), "req-56")
+        second = self.run_ctx(alarm_event("i-56", message="unknown"), "req-56")
+        self.assertEqual(first["call"]["status"], "CALL_DRY_RUN")
+        # 2回目は「処理済み」で終わり、電話・AI・履歴の保存はしない
+        self.assertTrue(second["duplicate"])
+        self.assertNotIn("call", second)
+        self.assertEqual(len(self.decision_items()), 1)
+        self.assertEqual(len(self.call_items()), 1)
+        self.assertEqual(len(FakeAI.calls), 1)
+
+    def test_57_unfinished_attempt_is_not_redone_automatically(self):
+        # 1回目: 判断の保存後、電話の段階で止まる（電話が出たかわからない状態）
+        with mock.patch.object(lambda_function, "request_call",
+                               side_effect=RuntimeError("タイムアウトの模擬")):
+            with self.assertRaises(RuntimeError):
+                self.run_ctx(alarm_event("i-57", message="unknown"), "req-57")
+        # 2回目（再試行）: 自動ではやり直さずにエラー → 再試行を使い切った後 DLQ へ
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_ctx(alarm_event("i-57", message="unknown"), "req-57")
+        self.assertIn("req-57", str(caught.exception))
+        self.assertEqual(len(self.decision_items()), 1)
+        self.assertEqual(len(self.call_items()), 0)
+
+    def test_58_different_request_ids_are_both_processed(self):
+        # コンソールのテストのように要求番号が違えば、同じアラームでも両方処理
+        self.run_ctx(alarm_event("i-58"), "req-58a")
+        self.run_ctx(alarm_event("i-58"), "req-58b")
+        self.assertEqual(len(self.decision_items()), 2)
+        # 印はアラーム履歴と別のキーなので、アラーム番号の照会に混ざらない
+        lookup = self.run_ctx({"action": "get_history", "event_id": "i-58"}, "req-58c")
+        self.assertEqual(len(lookup["items"]), 2)
 
 
 if __name__ == "__main__":

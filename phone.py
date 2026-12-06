@@ -1,5 +1,5 @@
-# 담당자에게 전화를 건다 (Twilio).
-# 전화 서비스를 바꿀 때(예: Amazon Connect) 이 파일만 바꾸면 되도록 분리했다.
+# 担当者に電話をかける（Twilio）。
+# 電話サービスを替えるとき（例: Amazon Connect）はこのファイルだけ替えればよいように分けた。
 
 import base64
 import hashlib
@@ -14,9 +14,11 @@ from xml.sax.saxutils import escape
 
 TWILIO_API = "https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json"
 
-# 규칙의 action에 이 말이 있으면 담당자에게 연락이 필요한 것으로 봄
+# 指示の action にこの言葉があれば、担当者への連絡が必要とみなす
+# （韓国語・日本語・英語の指示に対応するため、韓国語の「연락」も判定語として残している）
 CONTACT_WORDS = ("연락", "連絡", "contact")
 
+# 音声案内。SAY_LANGUAGE で言語を選ぶ（ko-KR は韓国語の音声案内用のデータ）
 BUTTON_GUIDE = {
     "ja-JP": "対応する場合は1、静観の場合は2、もう一度聞く場合は9を押してください。",
     "ko-KR": "대응하려면 1, 정관하려면 2, 다시 들으려면 9를 누르세요.",
@@ -27,7 +29,7 @@ NO_INPUT = {
 }
 
 
-# 언제 전화를 거나: ① 맞는 규칙이 없을 때 ② 규칙에 "연락"이 있을 때
+# いつ電話するか: ① 合う指示がないとき ② 指示に「連絡」があるとき
 def should_call(decision, matched_rules):
     if decision == "NO_APPLICABLE_RULE":
         return True
@@ -40,20 +42,20 @@ def should_call(decision, matched_rules):
     return False
 
 
-# Twilio에 줄 통화 순서(TwiML): 요약 읽기 → 버튼 1자리 받기 → 결과를 콜백 주소로
+# Twilio に渡す通話の台本（TwiML）: 要約を読む → ボタン1桁を受け取る → 結果をコールバック先へ
 def build_twiml(summary_text, callback_url, event_id, attempt_id, language):
     query = urllib.parse.urlencode(
         {"event_id": event_id, "attempt_id": attempt_id})
     action = f"{callback_url}?{query}"
     guide = BUTTON_GUIDE.get(language, BUTTON_GUIDE["ja-JP"])
     no_input = NO_INPUT.get(language, NO_INPUT["ja-JP"])
-    # 알람 문구에 < & " 가 있어도 통화 순서가 깨지지 않도록 바꿔 넣음
+    # アラーム文に < & " があっても台本が壊れないように置き換える
     attr = {'"': "&quot;"}
 
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         "<Response>"
-        # actionOnEmptyResult: 아무것도 안 눌러도 결과 주소로 알려 줌 (무응답 기록용)
+        # actionOnEmptyResult: 何も押さなくても結果の宛先に知らせる（無応答の記録用）
         f'<Gather numDigits="1" timeout="10" method="POST" '
         f'actionOnEmptyResult="true" action="{escape(action, attr)}">'
         f'<Say language="{language}">{escape(summary_text)}</Say>'
@@ -64,35 +66,35 @@ def build_twiml(summary_text, callback_url, event_id, attempt_id, language):
     )
 
 
-# 기록에 남길 때 전화번호 같은 긴 숫자는 가림
+# 記録に残すとき、電話番号のような長い数字は伏せる
 def mask_digits(text):
     return re.sub(r"\+?\d[\d\- ]{5,}\d", "***", text)
 
 
-# 금고(Secrets Manager)에 넣어 두는 값. 환경변수에 그대로 두면 람다 설정 화면에서 보임 (2026-12-05)
-# Slack 웹훅 주소도 아는 사람은 누구나 채널에 글을 쓸 수 있으므로 같은 금고에 둠 (비밀 1개 = 월 $0.40 유지)
+# 金庫（Secrets Manager）に入れておく値。環境変数のままだと Lambda の設定画面で見えてしまう（2026-12-05）
+# Slack の Webhook URL も知っていれば誰でもチャンネルに投稿できるので同じ金庫に置く（秘密1つ＝月0.4ドルのまま）
 SECRET_KEYS = ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "SLACK_WEBHOOK_URL")
-# 한 번 꺼낸 값은 람다가 깨어 있는 동안 기억 (매번 금고를 열지 않음 → 빠르고 조회 비용도 줄어듦)
+# 一度取り出した値は Lambda が起きている間は覚えておく（毎回金庫を開けない → 速く、呼び出し費用も減る）
 _secret_cache = None
 
 
-# TWILIO_SECRET_NAME이 있으면 금고에서 꺼내고, 없으면 빈 값 (예전처럼 환경변수 사용)
+# TWILIO_SECRET_NAME があれば金庫から取り出し、なければ空（以前のように環境変数を使う）
 def read_secret_values():
     global _secret_cache
     name = os.environ.get("TWILIO_SECRET_NAME", "").strip()
     if not name:
         return {}
     if _secret_cache is None:
-        import boto3  # 금고를 쓸 때만 필요하므로 여기서 불러옴
+        import boto3  # 金庫を使うときだけ必要なのでここで読み込む
         client = boto3.client("secretsmanager")
         _secret_cache = json.loads(
             client.get_secret_value(SecretId=name)["SecretString"])
-        # 값은 절대 찍지 않고 '어떤 이름이 들어 있는지'만 로그로 확인
+        # 値は絶対に出力せず、「どの名前が入っているか」だけをログで確認
         print(f"secret loaded: keys={sorted(_secret_cache)}")
     return _secret_cache
 
 
-# 비밀값은 금고 우선, 금고에 없으면 환경변수
+# 秘密の値は金庫を優先し、金庫になければ環境変数
 def get_setting(name):
     value = read_secret_values().get(name) if name in SECRET_KEYS else None
     return (value or os.environ.get(name, "")).strip()
@@ -104,11 +106,11 @@ def read_twilio_settings():
     settings = {n: get_setting(n) for n in names}
     missing = [n for n in names if not settings[n]]
     if missing:
-        raise RuntimeError("Twilio 설정이 없습니다: " + ", ".join(missing))
+        raise RuntimeError("Twilio の設定がありません: " + ", ".join(missing))
     return settings
 
 
-# mode: "dry_run" = 실제로 걸지 않고 통화 순서만 돌려줌 / "live" = 실제 발신
+# mode: "dry_run" = 実際にはかけず台本だけ返す / "live" = 実際に発信
 def place_call(twiml, mode):
     if mode == "dry_run":
         return {"status": "dry_run", "twiml": twiml}
@@ -136,7 +138,7 @@ def place_call(twiml, mode):
         with urllib.request.urlopen(request, timeout=10) as response:
             result = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        # Twilio 오류 본문에서 코드와 설명만 꺼냄 (전화번호는 가림)
+        # Twilio のエラー本文からコードと説明だけを取り出す（電話番号は伏せる）
         try:
             detail = json.loads(error.read().decode("utf-8"))
             reason = f"Twilio {detail.get('code')}: {detail.get('message')}"
@@ -147,9 +149,9 @@ def place_call(twiml, mode):
     return {"status": "requested", "call_sid": result.get("sid")}
 
 
-# ---------- 담당자 버튼 결과 받기 ----------
+# ---------- 担当者のボタン結果の受信 ----------
 
-# 누른 버튼 → 이력에 남길 판단과 담당자에게 들려줄 답
+# 押したボタン → 履歴に残す判断と、担当者に聞かせる返事（ko-KR は韓国語の音声用データ）
 BUTTON_RESULTS = {
     "1": ("ASSIGNEE_RESPOND", {"ja-JP": "対応で承知しました。オペレーターに伝えます。",
                                "ko-KR": "대응으로 접수했습니다. 오퍼레이터에게 전달합니다."}),
@@ -159,8 +161,8 @@ BUTTON_RESULTS = {
 }
 
 
-# Twilio가 보낸 요청이 맞는지 서명(도장)으로 확인
-# 도장 = Auth Token으로 (주소 + 받은 값들을 이름순으로 붙인 글자)를 HMAC-SHA1 → base64
+# Twilio が送ったリクエストか署名で確認
+# 署名 = Auth Token で（URL ＋ 受け取った値を名前順につなげた文字列）を HMAC-SHA1 → base64
 def verify_signature(url, params, signature, auth_token):
     if not signature or not auth_token:
         return False
@@ -168,14 +170,13 @@ def verify_signature(url, params, signature, auth_token):
     digest = hmac.new(auth_token.encode("utf-8"), data.encode("utf-8"),
                       hashlib.sha1).digest()
     expected = base64.b64encode(digest).decode("ascii")
-    # 글자를 하나씩 비교하는 시간 차이로 도장을 추측하지 못하게 하는 비교
+    # 1文字ずつ比べる時間の差から署名を推測されないようにする比較
     return hmac.compare_digest(expected, signature)
 
 
-# 짧은 답을 읽고 끊는 통화 순서
+# 短い返事を読んで切る台本
 def reply_twiml(text, language):
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         f'<Response><Say language="{language}">{escape(text)}</Say></Response>'
     )
-

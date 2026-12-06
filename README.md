@@ -10,21 +10,13 @@ Shifty はこの流れを AWS 上で自動化します。
 
 人が少ない夜間でも「判断・連絡・記録」が抜けないことを目的にしています。
 
+開発では AI（Claude と ChatGPT を併用）をペアプログラマーとして使いました。課題の設定、設計の判断、AWS 上での検証は自分で行っています。
+
 ## 構成図
 
-```mermaid
-flowchart LR
-    A[アラーム<br>テストイベント] --> L[Lambda<br>sherpa-rule-test]
-    L -->|Query| R[(DynamoDB<br>sherpa-rules<br>対応指示)]
-    L -->|PutItem / Query| H[(DynamoDB<br>shifty-history<br>判断履歴・PITR)]
-    L -->|要約| B[Bedrock<br>Claude Haiku 4.5<br>jp. 推論プロファイル]
-    L -->|発信| T[Twilio<br>電話]
-    T -->|ボタン結果<br>署名付き| U[関数URL] --> L
-    L -->|Webhook| S[Slack]
-    L -.->|秘密情報| SM[Secrets Manager]
-    L -.->|非同期で失敗| Q[SQS DLQ<br>14日保管]
-    L -.->|Errors ≥ 1| CW[CloudWatch アラーム] --> SN[SNS メール]
-```
+![Shifty 構成図](docs/architecture.png)
+
+元データ：[docs/architecture.drawio](docs/architecture.drawio)（draw.io で編集できます）
 
 ## 主な機能
 
@@ -46,6 +38,8 @@ flowchart LR
   キーは `event_id`（アラーム）＋ `attempt_id`（処理ごと）。`ConditionExpression` で同じキーの上書きを拒否し、IAM でも `PutItem` と `Query` だけを許可しています（Update・Delete なし）。
 - **Scan を使わない**
   すべてキーか GSI の Query で読みます。データが増えても遅く・高くならないようにするためです。テストでも Scan を呼んだら失敗するようにしています。
+- **再試行が来ても電話は1回だけ（冪等性）**
+  非同期の再試行は同じ要求番号（`aws_request_id`）で届くため、処理の前に「開始」、終わったら「完了」の印を上書き禁止で保存します。完了済みなら何もせず終了し、開始だけ残っている（前回が途中で止まった）場合は電話が出たか判断できないので自動ではやり直さず、DLQ に回して人が判断します。
 - **一部が失敗しても連絡は止めない**
   AI は 8 秒で打ち切り、失敗したら定型文で電話します。Slack が失敗しても電話と履歴は続きます。結果には `summary_source`（`ai` / `fallback`）を残します。
 - **外から来るリクエストを信用しない**
@@ -69,7 +63,7 @@ flowchart LR
 | 柱 | 対応 |
 |---|---|
 | セキュリティ | 役割ごとに分けた最小権限の IAM（5 ポリシー）、Secrets Manager、署名検証、処理の国内限定、ログのマスキング |
-| 信頼性 | 上書き禁止、DLQ、PITR、AI・Slack 失敗時のフォールバック |
+| 信頼性 | 上書き禁止、冪等性（開始・完了の印）、DLQ、PITR、AI・Slack 失敗時のフォールバック |
 | 運用上の優秀性 | エラー通知、`dry_run` による安全な確認、Terraform によるコード化、自動テスト |
 | パフォーマンス効率 | Scan を使わない Query 設計、GSI、段階ごとの時間計測 |
 | コスト最適化 | サーバーレス（使った分だけ）、小さいモデル（Haiku）、`max_tokens` の上限 |
@@ -80,7 +74,7 @@ flowchart LR
 
 - コンソールで作った既存リソースを作り直さず、`import` ブロックで登録だけしています。
 - `plan` で削除・再作成が 0 件であることを確認してから `apply` し、最後に `plan` が **No changes** になることを確認しました。
-- 全リソースに `prevent_destroy` を付けています。秘密の値そのものは Terraform では扱いません。
+- SNS・アラーム・SQS・秘密には `prevent_destroy` を付けています。秘密の値そのものは Terraform では扱いません。
 - 計画時に、コードに書いていない設定（SQS の最大メッセージサイズ）を Terraform が古い既定値に戻そうとする差分を見つけ、コード側を実環境に合わせました。
 
 Lambda 本体・DynamoDB・IAM・関数URL はまだコンソール管理です（今後の課題）。
@@ -91,7 +85,7 @@ Lambda 本体・DynamoDB・IAM・関数URL はまだコンソール管理です�
 python -m unittest discover -s tests -v
 ```
 
-AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて **55 件**を確認します（1 秒以内）。偽のテーブルは本物と同じく、上書き条件を守り、Scan を呼ぶと失敗します。
+AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて **58 件**を確認します（1 秒以内）。偽のテーブルは本物と同じく、上書き条件を守り、Scan を呼ぶと失敗します。
 バグを直すときは、先にそのバグを再現する失敗テストを書いてから直しています。
 
 ## 動作確認（AWS 上）
@@ -100,6 +94,7 @@ AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて *
 - 履歴照会・類似アラーム検索：ページ分割、日本語、識別子のないアラーム、`action` の打ち間違いの拒否
 - 電話：実際の着信、ボタン 1・2 と無応答の記録、9 の聞き直し、署名のないリクエストの 403
 - AI 要約・Slack 投稿・エラー通知メール・DLQ へのメッセージ到着
+- 冪等性：途中で失敗するアラームを非同期で送り、ログで同じ要求番号が3回届き、2・3回目が「前回の処理が途中で止まっています」で止まって DLQ に入ることを確認
 
 ## 試行錯誤
 
@@ -112,7 +107,7 @@ AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて *
 
 | 項目 | 現状 | 今後 |
 |---|---|---|
-| 再試行時の履歴の重複 | 保存後に失敗すると、再試行で同じ判断が 2 回保存される可能性がある | アラーム番号を基準にした冪等性 |
+| 冪等性の印 | 開始・完了の印は削除されずに残る | TTL で一定期間後に自動削除 |
 | コールドスタート | 長く休んだ後は 10〜17 秒（起きていれば約 1 秒）。ライブラリの import が主因と計測済み | メモリ増加の検証、または boto3 で直接呼んでレイヤーをなくす |
 | アラームの入力 | テストイベント（同期） | SNS / EventBridge から非同期で受信（DLQ は準備済み） |
 | 担当者 | 電話番号 1 つ | 当番表テーブルから選ぶ |
@@ -127,11 +122,11 @@ AWS に接続せず、偽の DynamoDB・Twilio・Slack・AI に差し替えて *
 
 | ファイル | 役割 |
 |---|---|
-| `lambda_function.py` | 入口。判断・保存、履歴照会、類似検索、電話の依頼、ボタン結果の処理 |
+| `lambda_function.py` | 入口。判断・保存、冪等性、履歴照会、類似検索、電話の依頼、ボタン結果の処理 |
 | `phone.py` | 電話（Twilio）、TwiML、署名検証、Secrets Manager の読み込み |
 | `ai_summary.py` | Bedrock による要約（タイムアウトと定型文へのフォールバック） |
 | `slack.py` | Slack への投稿（`dry_run` / `live`） |
-| `tests/test_lambda_function.py` | 自動テスト 55 件 |
+| `tests/test_lambda_function.py` | 自動テスト 58 件 |
 | `tests/events/` | Lambda コンソールで使うテストイベント |
 | `terraform/` | 運用の仕組み 5 つの Terraform コード |
 | `legacy/` | 初期のローカル実験（現在の Lambda とは別物） |
