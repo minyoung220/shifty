@@ -32,7 +32,7 @@ GIF は 2.5 倍速・音声なしです。読み上げの音声付きは [MP4（
 |---|---|---|
 | セキュリティ | 外部からのリクエストは署名を確認してから記録。秘密情報は Secrets Manager。IAM は役割ごとに必要な操作だけ許可 | [IAM](#証拠2運用と安全の仕組み) |
 | 信頼性 | 履歴は上書き禁止。記録と重複防止の印はトランザクションで一緒に保存。同じ要求の再試行では電話を二重にかけない。失敗したアラームと Slack に送れなかった知らせは再試行の後 DLQ に保管 | [DLQ](#証拠2運用と安全の仕組み) |
-| 運用上の優秀性 | Lambda のエラーで ALARM になるとメールで通知。`dry_run` で安全に確認。運用リソースは Terraform で管理。テストが通らないと zip を作らない | [エラー通知](#証拠2運用と安全の仕組み) |
+| 運用上の優秀性 | Lambda のエラーで ALARM になるとメールで通知。`dry_run` で安全に確認。インフラは Terraform で管理。テストが通らないと zip を作らない | [エラー通知](#証拠2運用と安全の仕組み) |
 | パフォーマンス効率 | Scan を使わずキーで Query。段階ごとの処理時間を計測 | [履歴](#証拠1アラーム1件を最後まで追跡2026-12-07) |
 | コスト最適化 | サーバーレスで使った分だけ。AI は小さいモデルと出力上限。固定費は月 0.4 ドル程度 | [費用](#費用) |
 | 持続可能性 | 常に動いているサーバーを持たない（サーバーレス）。AI は小さいモデルで短く出力。ポートフォリオの期間が終わったらリソースを削除 | [費用](#費用) |
@@ -104,16 +104,18 @@ GIF は 2.5 倍速・音声なしです。読み上げの音声付きは [MP4（
 
 ## Terraform
 
-運用の仕組み 5 つ（SNS トピック、CloudWatch アラーム、SQS DLQ、Lambda の非同期設定、Secrets Manager の秘密）を `terraform import` でコード管理に入れました（[terraform/](terraform/)）。
+AWS 上のリソース 21 個（Lambda 本体と関数 URL、DynamoDB の 2 テーブル、IAM のロールと権限、運用の仕組み）を `terraform import` でコード管理に入れました（[terraform/](terraform/)）。
 
 - コンソールで作った既存リソースを作り直さず、`import` ブロックで登録だけしています。
-- `plan` で削除・再作成が 0 件であることを確認してから `apply` し、最後に `plan` が **No changes** になることを確認しました。
-- SNS・アラーム・SQS・秘密には `prevent_destroy` を付けています。秘密の値そのものは Terraform では扱いません。
+- 第 2 段階（Lambda・テーブル・IAM）は、設定の下書きを `plan -generate-config-out` で自動生成し、読み取り専用の値や空の値を除いて整理しました（[生成スクリプト](scripts/tf_generate_config.sh)、[公式の手順](https://developer.hashicorp.com/terraform/language/import/generating-configuration)）。
+- `plan` で追加・削除が 0 件であることを確認してから `apply` し、最後に `plan` が **No changes** になることを確認しました（第 1 段階 2026-12-06、第 2 段階 2026-12-07）。
+- 権限の対象は `aws_dynamodb_table.history.arn` のようにリソースの参照で書き、名前の打ち間違いが起きないようにしています。
+- テーブル・Lambda・SNS・アラーム・SQS・秘密には `prevent_destroy` を付けています。
+- 公開しない値（アカウント ID、関数 URL、電話番号）は変数にして実行時に渡し、電話番号は `sensitive` にしています。秘密の値そのものは Terraform では扱いません。
 - 計画時に、コードに書いていない設定（SQS の最大メッセージサイズ）を Terraform が古い既定値に戻そうとする差分を見つけ、コード側を実環境に合わせました。
+- ファイルの分け方は [Terraform 公式スタイルガイド](https://developer.hashicorp.com/terraform/language/style#file-names) に合わせています（`terraform.tf`・`providers.tf`・`main.tf`・`variables.tf`・`outputs.tf`。大きくなった部分は `dynamodb.tf`・`iam.tf`・`operations.tf` に分割）。入力値・出力値の説明は [terraform/README.md](terraform/README.md) にあります。
 
-- ファイルの分け方（`terraform.tf`・`providers.tf`・`main.tf`・`variables.tf`・`outputs.tf`）は [Terraform 公式スタイルガイド](https://developer.hashicorp.com/terraform/language/style#file-names) に合わせています。入力値・出力値の説明は [terraform/README.md](terraform/README.md) にあります。
-
-Lambda 本体・DynamoDB・IAM・関数URL はまだコンソール管理です（今後の課題）。
+まだコードで管理していないもの: Lambda のコード（zip はコンソールから上げる。Terraform は設定だけを管理）、レイヤー、ロググループ。state は CloudShell のローカルにあります（今後の課題）。
 
 ## テスト
 
@@ -133,7 +135,7 @@ GitHub Actions で、push のたびに同じテストを実行しています（
 |---|---|
 | 関数のコード | `python scripts/build_zip.py <ラベル>` → `build/shifty-function-<ラベル>.zip` をコンソールでアップロード。テストが 1 件でも失敗したら zip を作らない |
 | ライブラリ（レイヤー） | [requirements.txt](requirements.txt) の版を `pip install -r requirements.txt -t python/ --platform manylinux2014_x86_64 --python-version 3.15 --only-binary=:all:` で入れ、`python/` ごと zip にしてレイヤーに登録（ランタイム Python 3.15 / x86_64） |
-| 運用の仕組み | [terraform/](terraform/)（下の「Terraform」） |
+| インフラ（Lambda の設定・テーブル・権限・運用の仕組み） | [terraform/](terraform/)（下の「Terraform」） |
 | 権限（IAM） | DynamoDB は履歴テーブルに `PutItem` と `Query`、指示テーブルに `Query` だけ（トランザクションの中の Put も `PutItem` の権限で動く）。Slack の再送用に、この関数自身への `lambda:InvokeFunction` だけを追加 |
 
 ## 動作確認（AWS 上）
@@ -293,6 +295,7 @@ Slack の送り先をわざと間違った URL にして実行しました。送
 - **2 回目の外部レビュー：重複防止の直し方そのものに穴があった**：1 回目の修正では「印を付ける → 記録する」を別々に保存していたため、間で失敗すると印だけが残り、もう一度押しても「すでに記録されています」と答えて記録が消えることを指摘されました。自分のテストは「成功した後に同じ要求が来たら？」ばかりで、「最初の保存だけ成功して次が失敗したら？」を確かめていなかったのが原因です。偽の DynamoDB に一時的な書き込みの失敗とページの区切りを入れられるようにし、指摘 6 件すべてを失敗するテスト（12 件）で再現してから直しました。トランザクションは偽物だけでは本物との違いに気づけないので、レイヤーと同じ版の boto3 で、送る直前の形と本物のエラーの読み取りも確かめました。
 - **3 回目の外部レビュー：直さずに「制限」として書いたもの**：残りの指摘は、保存と Slack 送信のすき間、古い再送の知らせ、回答と通話終了の同時処理の 3 件でした。どれも実際に起こり得ますが、直すには通知の仕組み（アウトボックス）や通話ごとの状態の持ち方を作り直す必要があります。期限内に中途半端に直すより、起きる条件と次の設計を「既知の制限」に正直に書くことを選びました。あわせて、言い過ぎだった「最終的な記録と表示は正しい」という説明を直しました。
 - **Terraform の差分**：SQS の設定を書き漏らしたため、Terraform が既定値に戻そうとしていました。`plan` の数字を実環境の値と照らして確認する習慣になりました。
+- **自動生成した Terraform の下書きに、公開してはいけない値が残っていた**：生成スクリプトでアカウント ID・関数 URL・電話番号を置き換えていましたが、自分で読み直すと関数 URL の ID（`url_id`）と秘密の ARN の末尾が残っていました。機械の置き換えだけを信じず、最終的なコードでは変数とリソースの参照に置き換えました。また、電話番号を `sensitive` にしただけで `plan` に変更 1 件が出たため、`The value is unchanged` の表示で値が変わらないことを確かめてから `apply` しました。
 
 ## 既知の制限と今後
 
@@ -305,7 +308,7 @@ Slack の送り先をわざと間違った URL にして実行しました。送
 | アラームの入力 | テストイベント（同期） | SNS / EventBridge から非同期で受信（DLQ は準備済み） |
 | 担当者 | 電話番号 1 つ | 当番表テーブルから選ぶ |
 | AI モデル | アカウント単位の制限で Haiku 4.5 を使用 | 制限解除後に新しいモデルへ |
-| Terraform | 運用の仕組みのみ。state は CloudShell のローカル | Lambda・テーブル・IAM まで拡大、state を S3 へ |
+| Terraform | 主なリソースはコード管理済み。ただし state は CloudShell のローカル、Lambda のコードはコンソールから上げる | state を S3 へ（`use_lockfile` でロック）、コードのデプロイも Terraform で |
 | 電話の失敗後 | 失敗はメールと DLQ で知らせるが、担当者への連絡はオペレーターが手動で行う | 予備の担当者に自動でかける（当番表と合わせて） |
 | 「1 回だけ」の印 | 冪等性と同じく、印は削除されずに残る | TTL で自動削除 |
 | Slack の再送 | 「少なくとも 1 回」届ける方式。送信が実際には届いていたのにタイムアウトした場合など、まれに同じ知らせが 2 回届く | 送った知らせにも「1 回だけ」の印を付ける |
@@ -327,7 +330,7 @@ Slack の送り先をわざと間違った URL にして実行しました。送
 shifty/
 ├── src/         関数のコード（4 ファイルを zip にして Lambda に上げる）
 ├── tests/       自動テスト（AWS に接続しない）
-├── terraform/   運用の仕組みのコード（説明は terraform/README.md）
+├── terraform/   インフラのコード（説明は terraform/README.md）
 ├── scripts/     テストを通してからデプロイ用 zip を作る
 ├── docs/        構成図・動作確認の画面・デモ動画
 └── legacy/      初期の実験（現在のコードとは別物）
@@ -346,6 +349,6 @@ shifty/
 | `scripts/build_zip.py` | テストを実行し、通ったらデプロイ用の zip を作る |
 | `requirements.txt` | レイヤーに入れるライブラリと版 |
 | `.github/workflows/tests.yml` | push のたびに自動テストを実行（CI） |
-| `terraform/` | 運用の仕組み 5 つの Terraform コード。ファイルの分け方は公式スタイルガイドに準拠（[terraform/README.md](terraform/README.md)） |
+| `terraform/` | Lambda・テーブル・権限・運用の仕組み（21 リソース）の Terraform コード。ファイルの分け方は公式スタイルガイドに準拠（[terraform/README.md](terraform/README.md)） |
 | `docs/` | 構成図（draw.io と PNG）、`evidence/` に動作確認の画面（マスク済み。`ko/`・`en/` は説明を翻訳した版）、`demo/` に電話のデモ動画 |
 | `legacy/` | 初期のローカル実験（現在の Lambda とは別物） |

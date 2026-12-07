@@ -34,7 +34,7 @@ The GIF is 2.5x speed with no sound. For the spoken summary, see the [MP4 (norma
 |---|---|---|
 | Security | Verifies signatures before recording external requests. Secrets in Secrets Manager. IAM allows only the actions each role needs | [IAM](#evidence-2-operations-and-safety) |
 | Reliability | History cannot be overwritten. Records and their duplicate-prevention markers are saved together in a transaction. Retries of the same request never call twice. Failed alarms and Slack notices that couldn't be sent are retried, then kept in a DLQ | [DLQ](#evidence-2-operations-and-safety) |
-| Operational excellence | An email is sent when Lambda errors put the alarm into ALARM. Safe checks with `dry_run`. Operational resources managed with Terraform. No deploy zip unless tests pass | [Error alert](#evidence-2-operations-and-safety) |
+| Operational excellence | An email is sent when Lambda errors put the alarm into ALARM. Safe checks with `dry_run`. Infrastructure managed with Terraform. No deploy zip unless tests pass | [Error alert](#evidence-2-operations-and-safety) |
 | Performance efficiency | Query by key, no Scan. Processing time measured per stage | [History](#evidence-1-tracing-one-alarm-end-to-end-2026-12-07) |
 | Cost optimization | Serverless, pay per use. Small AI model with an output cap. Fixed cost about $0.4/month | [Cost](#cost) |
 | Sustainability | No always-on servers (serverless). A small AI model with short output. Resources are deleted after the portfolio period | [Cost](#cost) |
@@ -106,16 +106,18 @@ I broke each one on purpose to confirm it works (error email received, message a
 
 ## Terraform
 
-Five operational resources (SNS topic, CloudWatch alarm, SQS DLQ, Lambda async config, Secrets Manager secret) were brought under code with `terraform import` ([terraform/](terraform/)).
+21 AWS resources (the Lambda function and its URL, two DynamoDB tables, the IAM role and permissions, and the operational resources) were brought under code with `terraform import` ([terraform/](terraform/)).
 
 - Existing console-created resources were registered with `import` blocks, not recreated.
-- I confirmed `plan` showed 0 deletions/recreations before `apply`, and finally that `plan` returned **No changes**.
-- SNS, the alarm, SQS, and the secret have `prevent_destroy`. Secret values themselves are not handled by Terraform.
+- For stage 2 (Lambda, tables, IAM), the configuration draft was generated with `plan -generate-config-out`, then cleaned up by removing read-only and empty values ([generator script](scripts/tf_generate_config.sh), [official guide](https://developer.hashicorp.com/terraform/language/import/generating-configuration)).
+- I confirmed `plan` showed 0 additions and 0 deletions before `apply`, and finally that `plan` returned **No changes** (stage 1 on 2026-12-06, stage 2 on 2026-12-07).
+- Permission targets are written as resource references such as `aws_dynamodb_table.history.arn`, so a typo in a name cannot slip in.
+- The tables, Lambda, SNS, the alarm, SQS, and the secret have `prevent_destroy`.
+- Values that must not be public (account ID, function URL, phone numbers) are variables passed at run time; the phone numbers are `sensitive`. Secret values themselves are not handled by Terraform.
 - During planning I found Terraform trying to reset a setting I hadn't written in code (SQS max message size) to an old default, and aligned the code with the real environment.
+- Files follow the [official Terraform style guide](https://developer.hashicorp.com/terraform/language/style#file-names) (`terraform.tf`, `providers.tf`, `main.tf`, `variables.tf`, `outputs.tf`; larger parts split into `dynamodb.tf`, `iam.tf`, `operations.tf`). Inputs and outputs are described in [terraform/README.md](terraform/README.md) (Japanese).
 
-- Files (`terraform.tf`, `providers.tf`, `main.tf`, `variables.tf`, `outputs.tf`) follow the [official Terraform style guide](https://developer.hashicorp.com/terraform/language/style#file-names). Inputs and outputs are described in [terraform/README.md](terraform/README.md) (Japanese).
-
-The Lambda function, DynamoDB, IAM, and function URL are still managed in the console (future work).
+Not yet managed in code: the Lambda code (the zip is uploaded in the console; Terraform manages only the settings), the layer, and the log group. State is local in CloudShell (future work).
 
 ## Tests
 
@@ -135,7 +137,7 @@ Fake tests alone can't catch differences from the real SDK, so for the DynamoDB 
 |---|---|
 | Function code | `python scripts/build_zip.py <label>` → upload `build/shifty-function-<label>.zip` in the console. No zip is built if any test fails |
 | Libraries (layer) | Install the versions in [requirements.txt](requirements.txt) with `pip install -r requirements.txt -t python/ --platform manylinux2014_x86_64 --python-version 3.15 --only-binary=:all:`, zip the `python/` folder, and register it as a layer (runtime Python 3.15 / x86_64) |
-| Operational resources | [terraform/](terraform/) (see "Terraform" below) |
+| Infrastructure (Lambda settings, tables, permissions, operational resources) | [terraform/](terraform/) (see "Terraform" below) |
 | Permissions (IAM) | DynamoDB: only `PutItem` and `Query` on the history table, only `Query` on the instruction table (Puts inside a transaction use the `PutItem` permission). For Slack resends, only `lambda:InvokeFunction` on this function itself was added |
 
 ## Verified on AWS
@@ -295,6 +297,7 @@ Decision → call → assignee's answer → completion report. The call-ended no
 - **Second external review: the duplicate-prevention fix itself had a hole**: My first fix saved "marker → record" separately, so a failure in between left only the marker; pressing again answered "already recorded" while the record was lost. The cause was that my tests only asked "what if the same request comes again after success?", never "what if only the first save succeeds and the next step fails?". I made the fake DynamoDB able to inject a temporary write failure and pagination, reproduced all 6 points with failing tests (12 tests), then fixed them. Since a fake alone can't reveal differences from the real thing, I also checked the transaction with the same boto3 version as the layer: the request just before sending and how the real error is read.
 - **Third external review: documented as limitations instead of fixing**: The remaining points were the gap between saving and sending to Slack, stale resent notices, and the answer and call end being processed at the same time. All can really happen, but fixing them means redesigning how notices are sent (an outbox) and how per-call state is stored. Rather than a half-done fix before the deadline, I chose to write down honestly when they occur and what the next design is, under known limitations. I also corrected an overstated claim that "the final record and display are correct".
 - **Terraform drift**: I left out an SQS setting, so Terraform tried to reset it to the default. I now check `plan` numbers against the real environment's values.
+- **The generated Terraform draft still had values that must not be public**: the generator script replaced the account ID, function URL, and phone numbers, but when I read the draft myself, the function URL ID (`url_id`) and the end of the secret ARN were still there. Instead of trusting the automatic replacement, the final code uses variables and resource references. Also, marking the phone numbers `sensitive` alone produced 1 change in `plan`, so I confirmed `The value is unchanged` before running `apply`.
 
 ## Known limitations and next steps
 
@@ -307,7 +310,7 @@ Decision → call → assignee's answer → completion report. The call-ended no
 | Alarm input | Test events (synchronous) | Receive asynchronously from SNS / EventBridge (DLQ already in place) |
 | Assignee | One phone number | Choose from an on-call schedule table |
 | AI model | Haiku 4.5 due to an account-level restriction | Move to a newer model once lifted |
-| Terraform | Operational resources only. State is local in CloudShell | Extend to Lambda, tables, and IAM; move state to S3 |
+| Terraform | Main resources are in code. State is still local in CloudShell, and the Lambda code is uploaded in the console | Move state to S3 (locking with `use_lockfile`); deploy the code with Terraform too |
 | After a call failure | Failures are notified by email and DLQ, but contacting the assignee is manual | Automatically call a backup assignee (with the on-call schedule) |
 | "Only once" markers | Like idempotency markers, never deleted | Auto-delete with TTL |
 | Slack resend | "At least once" delivery. Rarely, the same notice can arrive twice (e.g., the send actually succeeded but timed out) | Put an "only once" marker on sent notices too |
@@ -329,7 +332,7 @@ Mostly free tier or pay per use. The fixed cost is about $0.4/month for Secrets 
 shifty/
 ├── src/         Function code (the 4 files are zipped and uploaded to Lambda)
 ├── tests/       Automated tests (no AWS access)
-├── terraform/   Code for the operational resources (see terraform/README.md)
+├── terraform/   Infrastructure code (see terraform/README.md)
 ├── scripts/     Builds the deploy zip only after the tests pass
 ├── docs/        Architecture diagram, screenshots, demo video
 └── legacy/      Early experiments (separate from the current code)
@@ -348,6 +351,6 @@ To read the code, start from `lambda_handler` (the entry point) at the end of `s
 | `scripts/build_zip.py` | Runs the tests and builds the deploy zip only if they pass |
 | `requirements.txt` | Libraries and versions in the layer |
 | `.github/workflows/tests.yml` | Runs the automated tests on every push (CI) |
-| `terraform/` | Terraform code for the five operational resources. Files are split as in the official style guide ([terraform/README.md](terraform/README.md)) |
+| `terraform/` | Terraform code for the Lambda function, tables, permissions, and operational resources (21 resources). Files are split as in the official style guide ([terraform/README.md](terraform/README.md)) |
 | `docs/` | Architecture diagram (draw.io and PNG), screenshots in `evidence/` (masked; `ko/` and `en/` have translated labels), call demo video in `demo/` |
 | `legacy/` | Early local experiments (separate from the current Lambda) |

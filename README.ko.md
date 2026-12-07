@@ -34,7 +34,7 @@ GIF는 2.5배속·무음입니다. 읽어 주는 음성까지 들으려면 [MP4(
 |---|---|---|
 | 보안 | 외부 요청은 서명을 확인한 뒤 기록. 비밀 정보는 Secrets Manager. IAM은 역할별로 필요한 작업만 허용 | [IAM](#증거-2-운영과-안전-장치) |
 | 안정성 | 이력은 덮어쓰기 금지. 기록과 중복 방지 표시는 트랜잭션으로 함께 저장. 같은 요청의 재시도에서는 전화를 두 번 걸지 않음. 실패한 알람과 Slack에 못 보낸 알림은 재시도 후 DLQ에 보관 | [DLQ](#증거-2-운영과-안전-장치) |
-| 운영 우수성 | Lambda 오류로 ALARM이 되면 메일로 알림. `dry_run`으로 안전하게 확인. 운영 리소스는 Terraform으로 관리. 테스트가 통과하지 않으면 zip을 만들지 않음 | [오류 알림](#증거-2-운영과-안전-장치) |
+| 운영 우수성 | Lambda 오류로 ALARM이 되면 메일로 알림. `dry_run`으로 안전하게 확인. 인프라는 Terraform으로 관리. 테스트가 통과하지 않으면 zip을 만들지 않음 | [오류 알림](#증거-2-운영과-안전-장치) |
 | 성능 효율 | Scan 없이 키로 Query. 단계별 처리 시간 측정 | [이력](#증거-1-알람-1건을-끝까지-추적-2026-12-07) |
 | 비용 최적화 | 서버리스로 쓴 만큼만. AI는 작은 모델과 출력 상한. 고정비는 월 0.4달러 정도 | [비용](#비용) |
 | 지속 가능성 | 항상 켜져 있는 서버가 없음(서버리스). AI는 작은 모델로 짧게 출력. 포트폴리오 기간이 끝나면 리소스 삭제 | [비용](#비용) |
@@ -106,16 +106,18 @@ GIF는 2.5배속·무음입니다. 읽어 주는 음성까지 들으려면 [MP4(
 
 ## Terraform
 
-운영 장치 5개(SNS 토픽, CloudWatch 알람, SQS DLQ, Lambda 비동기 설정, Secrets Manager 비밀)를 `terraform import`로 코드 관리에 넣었습니다([terraform/](terraform/)).
+AWS 리소스 21개(Lambda 본체와 함수 URL, DynamoDB 테이블 2개, IAM 역할과 권한, 운영 장치)를 `terraform import`로 코드 관리에 넣었습니다([terraform/](terraform/)).
 
 - 콘솔에서 만든 기존 리소스를 다시 만들지 않고, `import` 블록으로 등록만 했습니다.
-- `plan`에서 삭제·재생성이 0건인 것을 확인한 뒤 `apply`하고, 마지막에 `plan`이 **No changes**가 되는 것을 확인했습니다.
-- SNS·알람·SQS·비밀에는 `prevent_destroy`를 붙였습니다. 비밀 값 자체는 Terraform에서 다루지 않습니다.
+- 2단계(Lambda·테이블·IAM)는 설정 초안을 `plan -generate-config-out`으로 자동 생성하고, 읽기 전용 값과 빈 값을 빼서 정리했습니다([생성 스크립트](scripts/tf_generate_config.sh), [공식 절차](https://developer.hashicorp.com/terraform/language/import/generating-configuration)).
+- `plan`에서 추가·삭제가 0건인 것을 확인한 뒤 `apply`하고, 마지막에 `plan`이 **No changes**가 되는 것을 확인했습니다(1단계 2026-12-06, 2단계 2026-12-07).
+- 권한 대상은 `aws_dynamodb_table.history.arn`처럼 리소스 참조로 써서 이름 오타가 생기지 않게 했습니다.
+- 테이블·Lambda·SNS·알람·SQS·비밀에는 `prevent_destroy`를 붙였습니다.
+- 공개하지 않는 값(계정 ID, 함수 URL, 전화번호)은 변수로 만들어 실행할 때 넘기고, 전화번호는 `sensitive`로 지정했습니다. 비밀 값 자체는 Terraform에서 다루지 않습니다.
 - 계획 단계에서, 코드에 쓰지 않은 설정(SQS 최대 메시지 크기)을 Terraform이 예전 기본값으로 되돌리려는 차이를 발견하고 코드를 실제 환경에 맞췄습니다.
+- 파일 나누는 방식은 [Terraform 공식 스타일 가이드](https://developer.hashicorp.com/terraform/language/style#file-names)에 맞췄습니다(`terraform.tf`·`providers.tf`·`main.tf`·`variables.tf`·`outputs.tf`. 커진 부분은 `dynamodb.tf`·`iam.tf`·`operations.tf`로 분리). 입력값·출력값 설명은 [terraform/README.md](terraform/README.md)에 있습니다(일본어).
 
-- 파일 나누는 방식(`terraform.tf`·`providers.tf`·`main.tf`·`variables.tf`·`outputs.tf`)은 [Terraform 공식 스타일 가이드](https://developer.hashicorp.com/terraform/language/style#file-names)에 맞췄습니다. 입력값·출력값 설명은 [terraform/README.md](terraform/README.md)에 있습니다(일본어).
-
-Lambda 본체·DynamoDB·IAM·함수 URL은 아직 콘솔에서 관리합니다(앞으로의 과제).
+아직 코드로 관리하지 않는 것: Lambda 코드(zip은 콘솔에서 올림. Terraform은 설정만 관리), 레이어, 로그 그룹. state는 CloudShell 로컬에 있습니다(앞으로의 과제).
 
 ## 테스트
 
@@ -135,7 +137,7 @@ GitHub Actions로 push할 때마다 같은 테스트를 실행합니다([.github
 |---|---|
 | 함수 코드 | `python scripts/build_zip.py <라벨>` → `build/shifty-function-<라벨>.zip`을 콘솔에서 업로드. 테스트가 1건이라도 실패하면 zip을 만들지 않음 |
 | 라이브러리(레이어) | [requirements.txt](requirements.txt)의 버전을 `pip install -r requirements.txt -t python/ --platform manylinux2014_x86_64 --python-version 3.15 --only-binary=:all:`로 설치하고, `python/` 폴더째 zip으로 묶어 레이어로 등록(런타임 Python 3.15 / x86_64) |
-| 운영 장치 | [terraform/](terraform/) (아래 「Terraform」) |
+| 인프라(Lambda 설정·테이블·권한·운영 장치) | [terraform/](terraform/) (아래 「Terraform」) |
 | 권한(IAM) | DynamoDB는 이력 테이블에 `PutItem`과 `Query`, 지시 테이블에 `Query`만(트랜잭션 안의 Put도 `PutItem` 권한으로 동작). Slack 재전송용으로 이 함수 자신에 대한 `lambda:InvokeFunction`만 추가 |
 
 ## 동작 확인 (AWS)
@@ -295,6 +297,7 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 - **두 번째 외부 리뷰: 중복 방지를 고친 방법 자체에 구멍이 있었음**: 첫 번째 수정에서는 "표시 → 기록"을 따로 저장해서, 중간에 실패하면 표시만 남고 다시 눌러도 "이미 기록되어 있습니다"라고 답하며 기록이 사라진다는 지적을 받았습니다. 제 테스트가 "성공한 뒤 같은 요청이 오면?"만 확인하고 "첫 저장만 성공하고 다음이 실패하면?"은 확인하지 않은 게 원인이었습니다. 가짜 DynamoDB에 일시적인 쓰기 실패와 페이지 구분을 넣을 수 있게 하고, 지적 6건을 모두 실패하는 테스트(12건)로 재현한 뒤 고쳤습니다. 트랜잭션은 가짜만으로는 진짜와의 차이를 알 수 없어서, 레이어와 같은 버전의 boto3로 보내기 직전의 형태와 진짜 오류 읽기도 확인했습니다.
 - **세 번째 외부 리뷰: 고치지 않고 "제한"으로 적은 것**: 남은 지적은 저장과 Slack 전송 사이의 틈, 지난 재전송 알림, 답과 통화 종료의 동시 처리 3건이었습니다. 모두 실제로 일어날 수 있지만, 고치려면 알림 구조(아웃박스)와 통화별 상태 저장 방식을 다시 만들어야 합니다. 기한 안에 어설프게 고치기보다, 일어나는 조건과 다음 설계를 "알려진 제한"에 솔직하게 적기로 했습니다. 함께, 과장이었던 "최종 기록과 표시는 올바름"이라는 설명도 고쳤습니다.
 - **Terraform 차이**: SQS 설정을 빠뜨려서 Terraform이 기본값으로 되돌리려 했습니다. `plan`의 숫자를 실제 환경 값과 대조하는 습관이 생겼습니다.
+- **자동 생성한 Terraform 초안에 공개하면 안 되는 값이 남아 있었음**: 생성 스크립트로 계정 ID·함수 URL·전화번호를 바꿨지만, 직접 다시 읽어 보니 함수 URL의 ID(`url_id`)와 비밀 ARN의 끝부분이 남아 있었습니다. 기계적인 치환만 믿지 않고, 최종 코드에서는 변수와 리소스 참조로 바꿨습니다. 또 전화번호를 `sensitive`로 지정한 것만으로 `plan`에 변경 1건이 나와서, `The value is unchanged` 표시로 값이 그대로인 것을 확인한 뒤 `apply`했습니다.
 
 ## 알려진 제한과 앞으로
 
@@ -307,7 +310,7 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 | 알람 입력 | 테스트 이벤트(동기) | SNS / EventBridge에서 비동기로 수신(DLQ는 준비됨) |
 | 담당자 | 전화번호 1개 | 당번표 테이블에서 선택 |
 | AI 모델 | 계정 단위 제한으로 Haiku 4.5 사용 | 제한이 풀리면 새 모델로 |
-| Terraform | 운영 장치만. state는 CloudShell 로컬 | Lambda·테이블·IAM까지 확대, state를 S3로 |
+| Terraform | 주요 리소스는 코드 관리 완료. 다만 state는 CloudShell 로컬, Lambda 코드는 콘솔에서 올림 | state를 S3로(`use_lockfile`로 잠금), 코드 배포도 Terraform으로 |
 | 전화 실패 후 | 실패는 메일과 DLQ로 알리지만, 담당자 연락은 오퍼레이터가 수동으로 함 | 예비 담당자에게 자동으로 전화(당번표와 함께) |
 | "한 번만" 표시 | 멱등성과 마찬가지로 표시가 지워지지 않고 남음 | TTL로 자동 삭제 |
 | Slack 재전송 | "적어도 한 번" 보내는 방식. 실제로는 전송됐는데 타임아웃이 난 경우 등, 드물게 같은 알림이 두 번 올 수 있음 | 보낸 알림에도 "한 번만" 표시 |
@@ -329,7 +332,7 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 shifty/
 ├── src/         함수 코드(4개 파일을 zip으로 묶어 Lambda에 올림)
 ├── tests/       자동 테스트(AWS에 접속하지 않음)
-├── terraform/   운영 장치 코드(설명은 terraform/README.md)
+├── terraform/   인프라 코드(설명은 terraform/README.md)
 ├── scripts/     테스트를 통과한 뒤 배포용 zip을 만듦
 ├── docs/        구성도·동작 확인 화면·데모 영상
 └── legacy/      초기 실험(현재 코드와는 별개)
@@ -348,6 +351,6 @@ shifty/
 | `scripts/build_zip.py` | 테스트를 실행하고, 통과하면 배포용 zip을 만듦 |
 | `requirements.txt` | 레이어에 넣는 라이브러리와 버전 |
 | `.github/workflows/tests.yml` | push할 때마다 자동 테스트 실행(CI) |
-| `terraform/` | 운영 장치 5개의 Terraform 코드. 파일 나누는 방식은 공식 스타일 가이드를 따름([terraform/README.md](terraform/README.md)) |
+| `terraform/` | Lambda·테이블·권한·운영 장치(21개 리소스)의 Terraform 코드. 파일 나누는 방식은 공식 스타일 가이드를 따름([terraform/README.md](terraform/README.md)) |
 | `docs/` | 구성도(draw.io와 PNG), `evidence/`에 동작 확인 화면(가림 처리 완료. `ko/`·`en/`은 설명을 번역한 버전), `demo/`에 전화 데모 영상 |
 | `legacy/` | 초기 로컬 실험(현재 Lambda와는 별개) |
