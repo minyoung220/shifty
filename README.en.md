@@ -15,7 +15,13 @@ The goal is that "decide, contact, record" never gets skipped, even at night wit
 
 I used AI (Claude and ChatGPT) as a pair programmer. I set the problem, made the design decisions, and verified everything on AWS myself.
 
-> Screenshots were taken in a Japanese environment (AWS console, Slack messages, and image labels are in Japanese).
+## Demo: the on-call phone rings and the person answers with a key press (50 s)
+
+![Call demo](docs/demo/shifty_call_demo_en.gif)
+
+The GIF is 2.5x speed with no sound. For the spoken summary, see the [MP4 (normal speed)](docs/demo/shifty_call_demo_en.mp4). The voice guidance is in Japanese, and the caller's number is hidden.
+
+> Screenshots were taken in a Japanese environment (AWS console and Slack messages are in Japanese); the labels on the images are in English.
 
 ## Summary at a glance (the six pillars of AWS Well-Architected)
 
@@ -142,43 +148,43 @@ With the same alarm ID `evidence-call-001`, I confirmed the chain: decision → 
 
 **① Lambda decides and requests a call**
 
-![Lambda result](docs/evidence/02_lambda_call_requested.png)
+![Lambda result](docs/evidence/en/02_lambda_call_requested.png)
 
 The alarm had no registered instruction (`NO_APPLICABLE_RULE`), so it requested a call to the assignee (`CALL_REQUESTED`) with an AI summary (`summary_source: ai`), and also posted to Slack (`SLACK_SENT`).
 
 **② A real call arrives on the assignee's phone**
 
-![Incoming call and in-call screen](docs/evidence/01_phone_incoming.png)
+![Incoming call and in-call screen](docs/evidence/en/01_phone_incoming.png)
 
 Left: incoming call from Twilio (a US number). Right: in-call screen. The call reads out the AI summary and waits for a key press.
 
 **③ Twilio call log**
 
-![Twilio call log](docs/evidence/03_twilio_call_completed.png)
+![Twilio call log](docs/evidence/en/03_twilio_call_completed.png)
 
 The call placed through the API ran to completion (`Completed`).
 
 **④ The assignee's key press is saved in the same alarm's history**
 
-![DynamoDB history](docs/evidence/04_dynamodb_assignee_respond.png)
+![DynamoDB history](docs/evidence/en/04_dynamodb_assignee_respond.png)
 
 Query result by alarm ID. Row 1 is the decision, row 2 the call request, row 3 the assignee's "1 (respond)". Rows 2 and 3 are linked by the same call ID (blacked out).
 
 **⑤ Alarms with an instruction get a "Done" button on Slack**
 
-![Done button](docs/evidence/05_slack_done_button.png)
+![Done button](docs/evidence/en/05_slack_done_button.png)
 
 The top two are shares for alarms that triggered calls; the bottom one has an instruction. The instruction (here, "watch") is shown together with the "Done" button.
 
 **⑥ Pressing the button reports it; pressing twice still gives one record**
 
-![Report and double click](docs/evidence/06_slack_done_and_duplicate.png)
+![Report and double click](docs/evidence/en/06_slack_done_and_duplicate.png)
 
 The channel gets a report that mentions who pressed it. Pressing the same button again replies "already recorded" and adds no record.
 
 **⑦ One completion record per decision**
 
-![Completion records](docs/evidence/07_dynamodb_operator_done.png)
+![Completion records](docs/evidence/en/07_dynamodb_operator_done.png)
 
 The same alarm processed 3 times, with each button pressed. Each `shifty` (decision) has one `operator` (completion), and `related_attempt_id` shows which decision it completes.
 
@@ -186,25 +192,25 @@ The same alarm processed 3 times, with each button pressed. Each `shifty` (decis
 
 **Error alert: an email arrives when Lambda errors put the alarm into ALARM**
 
-![Error alert email](docs/evidence/08_sns_error_mail.png)
+![Error alert email](docs/evidence/en/08_sns_error_mail.png)
 
 I made it fail on purpose and confirmed the CloudWatch alarm (Lambda `Errors` ≥1 in 5 minutes) went to ALARM and SNS sent an email.
 
 **DLQ: alarms that still fail after retries are kept**
 
-![DLQ message](docs/evidence/09_sqs_dlq_message.png)
+![DLQ message](docs/evidence/en/09_sqs_dlq_message.png)
 
 After 3 failed async attempts in total, the event landed in SQS as `RetriesExhausted`. No alarm is lost, and it can be reprocessed after fixing the cause.
 
 **Least privilege: only PutItem and Query on the history table**
 
-![IAM policy](docs/evidence/11_iam_least_privilege.png)
+![IAM policy](docs/evidence/en/11_iam_least_privilege.png)
 
 The Lambda's permissions. The instruction table is read-only (Query); the history table allows only adding (PutItem) and reading (Query) — no update or delete.
 
 **Trial and error: Twilio error 11100**
 
-![Twilio error](docs/evidence/10_twilio_error_11100.png)
+![Twilio error](docs/evidence/en/10_twilio_error_11100.png)
 
 The cause of the error message played after pressing a key: the URL in the environment variable had one trailing space, so Twilio treated it as invalid (see "Trial and error" below).
 
@@ -214,57 +220,57 @@ I deliberately changed the caller phone number to an invalid value so that the c
 
 **① Record the type of failure and end the function with an error**
 
-![Call failure](docs/evidence/12_call_failed_console.png)
+![Call failure](docs/evidence/en/12_call_failed_console.png)
 
 Twilio rejected the call, so it was classified as "not placed" (`NOT_PLACED`). A network error with no response would be "unknown whether placed" (`UNKNOWN`). Both are recorded in history and Slack before ending with `CallFailed`, so failures never disappear silently.
 
 **② Tell operators on Slack**
 
-![Slack failure notice](docs/evidence/13_slack_call_failed.png)
+![Slack failure notice](docs/evidence/en/13_slack_call_failed.png)
 
 The call didn't reach the assignee, so operators are told to contact them directly. This case can also be reported with the "Done" button.
 
 **③ The error email arrives**
 
-![Error email for call failure](docs/evidence/14_sns_mail_call_failed.png)
+![Error email for call failure](docs/evidence/en/14_sns_mail_call_failed.png)
 
 Because the function ended with an error, the CloudWatch alarm went to ALARM at the same time (17:30) and an email arrived. A console test is a synchronous invocation, so it does not go to the DLQ; real asynchronous invocations are kept in the DLQ as well.
 
 **④ History is in the order things happened**
 
-![Time-ordered history](docs/evidence/15_dynamodb_time_order.png)
+![Time-ordered history](docs/evidence/en/15_dynamodb_time_order.png)
 
 Every record's processing ID (`attempt_id`) is built from the processing time, so records line up as decision → call → assignee's answer → completion report. Previously the completion report's ID was "decision ID + `#done`", which placed it right under the decision and broke the order. The duplicate-prevention marker is now stored in a separate row.
 
-### Evidence 4: No lost notices or records even when a step fails midway (2026-12-07, after the second review)
+### Evidence 4: Notices are resent when Slack fails, and each record is saved once (2026-12-07, after the second review)
 
 **① A notice that couldn't reach Slack is queued for resend**
 
-![Slack resend queued](docs/evidence/16_slack_queued_console.png)
+![Slack resend queued](docs/evidence/en/16_slack_queued_console.png)
 
 I ran it with the Slack destination deliberately set to a wrong URL. Sending failed with 404, but the notice was not dropped; it became `SLACK_QUEUED`.
 
 **② The retry delivers the notice**
 
-![Notice delivered by retry](docs/evidence/17_slack_resent_message.png)
+![Notice delivered by retry](docs/evidence/en/17_slack_resent_message.png)
 
 After restoring the destination, the notice that failed at 19:22 arrived at 19:23 through Lambda's retry (its button works too).
 
 **③ The failure is also visible through the error email**
 
-![Email sent when the resend failed](docs/evidence/18_sns_mail_slack_down.png)
+![Email sent when the resend failed](docs/evidence/en/18_sns_mail_slack_down.png)
 
 When the first resend failed, the CloudWatch alarm went to ALARM and an email arrived. If all retries fail, the event stays in the DLQ.
 
 **④ A real call: the answer is shared, and completion is recorded once**
 
-![Assignee answer and completion report](docs/evidence/19_slack_answer_done_once.png)
+![Assignee answer and completion report](docs/evidence/en/19_slack_answer_done_once.png)
 
 When the assignee pressed 1, the answer was shared with a button. Pressing "Done" twice gives "already recorded" the second time (the marker and the record are saved in one transaction).
 
 **⑤ Four records in the order they happened**
 
-![Four records in time order](docs/evidence/20_dynamodb_review2_order.png)
+![Four records in time order](docs/evidence/en/20_dynamodb_review2_order.png)
 
 Decision → call → assignee's answer → completion report. The call-ended notice (completed) also arrived, but because the answer marker was checked directly, no false "hung up before input" record was created.
 
@@ -280,6 +286,7 @@ Decision → call → assignee's answer → completion report. The call-ended no
 - **A display problem found by using it on AWS**: For alarms that triggered a call, both "called the assignee" and "assignee's answer" had a "Done" button, and pressing the second said "already recorded". It worked correctly but confused readers, so the button now appears only on the assignee's answer.
 - **"No input" in the unanswered-call test**: Declining the call sent it to voicemail, which Twilio reports as completed (18 seconds). I confirmed on the real environment that a person and voicemail can't be told apart, and documented it as a limitation.
 - **Second external review: the duplicate-prevention fix itself had a hole**: My first fix saved "marker → record" separately, so a failure in between left only the marker; pressing again answered "already recorded" while the record was lost. The cause was that my tests only asked "what if the same request comes again after success?", never "what if only the first save succeeds and the next step fails?". I made the fake DynamoDB able to inject a temporary write failure and pagination, reproduced all 6 points with failing tests (12 tests), then fixed them. Since a fake alone can't reveal differences from the real thing, I also checked the transaction with the same boto3 version as the layer: the request just before sending and how the real error is read.
+- **Third external review: documented as limitations instead of fixing**: The remaining points were the gap between saving and sending to Slack, stale resent notices, and the answer and call end being processed at the same time. All can really happen, but fixing them means redesigning how notices are sent (an outbox) and how per-call state is stored. Rather than a half-done fix before the deadline, I chose to write down honestly when they occur and what the next design is, under known limitations. I also corrected an overstated claim that "the final record and display are correct".
 - **Terraform drift**: I left out an SQS setting, so Terraform tried to reset it to the default. I now check `plan` numbers against the real environment's values.
 
 ## Known limitations and next steps
@@ -297,7 +304,8 @@ Decision → call → assignee's answer → completion report. The call-ended no
 | After a call failure | Failures are notified by email and DLQ, but contacting the assignee is manual | Automatically call a backup assignee (with the on-call schedule) |
 | "Only once" markers | Like idempotency markers, never deleted | Auto-delete with TTL |
 | Slack resend | "At least once" delivery. Rarely, the same notice can arrive twice (e.g., the send actually succeeded but timed out) | Put an "only once" marker on sent notices too |
-| Order of answer and call end | If "call ended" arrives first, "hung up before input" is shown and then corrected (the final record and display are correct) | Wait a little before deciding on call end |
+| Order of answer and call end | If "call ended" arrives first, "hung up before input" is shown and then corrected. Rarely, though, (1) an old queued "hung up before input" notice can arrive after the correction, or (2) if the answer and the call end are processed almost at the same time, no correction is posted and two conflicting records remain | Keep one state item per call and decide the order with conditional writes. Check the current state before a resend and drop stale notices |
+| Gap between saving and notifying | Saving the record and sending to Slack are separate steps. If Lambda stops right after saving, or both the Slack send and the resend request fail, the record is kept but no Slack notice goes out (an error is logged, but the error alarm does not fire) | Save a "pending notice" in the same transaction as the record and have a separate process (e.g., DynamoDB Streams) send it (outbox pattern) |
 | Error alert email | Sent only when the state changes to ALARM. Further errors while it stays in ALARM don't send email (individual failures are reported via Slack and the history) | Send important failures one by one directly to SNS |
 | `requires_call` on old instructions | Existing instructions on AWS don't have the field yet, so the text-based guess (fallback) is used | Set true / false on every instruction and reject instructions without it |
 | Voicemail | If the assignee declines or is away and voicemail answers, Twilio reports "completed" and it's recorded as "no input" (can't tell a person from voicemail; the decision goes to operators, so contact isn't missed) | Distinguish with Twilio answering machine detection (AMD) |
@@ -322,5 +330,5 @@ Mostly free tier or pay per use. The fixed cost is about $0.4/month for Secrets 
 | `requirements.txt` | Libraries and versions in the layer |
 | `.github/workflows/tests.yml` | Runs the automated tests on every push (CI) |
 | `terraform/` | Terraform code for the five operational resources |
-| `docs/` | Architecture diagram (draw.io and PNG), screenshots in `evidence/` (masked) |
+| `docs/` | Architecture diagram (draw.io and PNG), screenshots in `evidence/` (masked; `ko/` and `en/` have translated labels), call demo video in `demo/` |
 | `legacy/` | Early local experiments (separate from the current Lambda) |

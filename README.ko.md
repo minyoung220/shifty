@@ -15,7 +15,13 @@ Shifty는 이 흐름을 AWS에서 자동화합니다.
 
 개발에는 AI(Claude와 ChatGPT 병행)를 페어 프로그래머로 사용했습니다. 과제 설정, 설계 판단, AWS 검증은 직접 했습니다.
 
-> 화면 캡처는 일본어 환경(AWS 콘솔·Slack 메시지·이미지 설명)으로 찍었습니다.
+## 데모: 담당자 스마트폰에 전화가 와서 버튼으로 답하기까지 (50초)
+
+![전화 데모](docs/demo/shifty_call_demo_ko.gif)
+
+GIF는 2.5배속·무음입니다. 읽어 주는 음성까지 들으려면 [MP4(원래 속도)](docs/demo/shifty_call_demo_ko.mp4)를 보세요. 음성 안내는 일본어이고, 발신 번호는 가렸습니다.
+
+> 화면 캡처는 일본어 환경(AWS 콘솔·Slack 메시지)에서 찍었고, 이미지 위의 설명은 한국어로 달았습니다.
 
 ## 한눈에 보는 요약 (AWS Well-Architected 6가지 기둥)
 
@@ -142,43 +148,43 @@ GitHub Actions로 push할 때마다 같은 테스트를 실행합니다([.github
 
 **① Lambda가 판단하고 전화를 요청한 결과**
 
-![Lambda 실행 결과](docs/evidence/02_lambda_call_requested.png)
+![Lambda 실행 결과](docs/evidence/ko/02_lambda_call_requested.png)
 
 등록된 지시가 없는 알람(`NO_APPLICABLE_RULE`)이라 AI 요약(`summary_source: ai`)을 붙여 담당자에게 전화를 요청하고(`CALL_REQUESTED`), Slack에도 보냈습니다(`SLACK_SENT`).
 
 **② 담당자 휴대폰에 실제 착신**
 
-![실제 착신과 통화](docs/evidence/01_phone_incoming.png)
+![실제 착신과 통화](docs/evidence/ko/01_phone_incoming.png)
 
 왼쪽: Twilio(미국 번호)에서 온 착신. 오른쪽: 통화 중 화면. 전화에서는 AI 요약을 읽어 주고 버튼 입력을 기다립니다.
 
 **③ Twilio 쪽 통화 기록**
 
-![Twilio 통화 기록](docs/evidence/03_twilio_call_completed.png)
+![Twilio 통화 기록](docs/evidence/ko/03_twilio_call_completed.png)
 
 API로 건 통화가 끝까지 완료(`Completed`)되었습니다.
 
 **④ 담당자 버튼이 같은 알람의 이력에 저장됨**
 
-![DynamoDB 이력](docs/evidence/04_dynamodb_assignee_respond.png)
+![DynamoDB 이력](docs/evidence/ko/04_dynamodb_assignee_respond.png)
 
 알람 번호로 Query한 결과입니다. 1행이 판단, 2행이 전화 요청, 3행이 담당자의 "1(대응)"입니다. 2행과 3행은 같은 통화 ID(검게 가린 부분)로 이어져 있습니다.
 
 **⑤ 지시가 있는 알람은 Slack에 「대응 완료」 버튼**
 
-![대응 완료 버튼](docs/evidence/05_slack_done_button.png)
+![대응 완료 버튼](docs/evidence/ko/05_slack_done_button.png)
 
 위 2건은 전화한 알람의 공유, 맨 아래가 지시가 있는 알람입니다. 지시(여기서는 "정관")와 「대응 완료」 버튼을 함께 보여 줍니다.
 
 **⑥ 버튼을 누르면 보고, 두 번 눌러도 기록은 1건**
 
-![보고와 중복 클릭](docs/evidence/06_slack_done_and_duplicate.png)
+![보고와 중복 클릭](docs/evidence/ko/06_slack_done_and_duplicate.png)
 
 누른 사람을 멘션해서 채널에 보고합니다. 같은 버튼을 다시 누르면 "이미 기록되어 있습니다"라고 답하고 기록은 늘지 않습니다.
 
 **⑦ 판단마다 완료 기록이 1건씩**
 
-![완료 기록](docs/evidence/07_dynamodb_operator_done.png)
+![완료 기록](docs/evidence/ko/07_dynamodb_operator_done.png)
 
 같은 알람을 3번 처리하고 각각의 버튼을 누른 결과입니다. `shifty`(판단) 1건마다 `operator`(완료)가 1건씩 있고, `related_attempt_id`로 어느 판단에 대한 완료인지 알 수 있습니다.
 
@@ -186,25 +192,25 @@ API로 건 통화가 끝까지 완료(`Completed`)되었습니다.
 
 **오류 알림: Lambda 오류로 ALARM이 되면 메일이 온다**
 
-![오류 알림 메일](docs/evidence/08_sns_error_mail.png)
+![오류 알림 메일](docs/evidence/ko/08_sns_error_mail.png)
 
 일부러 실패시켜, CloudWatch 알람(Lambda `Errors`가 5분에 1건 이상)이 ALARM이 되고 SNS에서 메일이 오는 것을 확인했습니다.
 
 **DLQ: 재시도해도 실패한 알람을 보관**
 
-![DLQ 메시지](docs/evidence/09_sqs_dlq_message.png)
+![DLQ 메시지](docs/evidence/ko/09_sqs_dlq_message.png)
 
 비동기 호출이 총 3번 실패한 뒤 `RetriesExhausted`(재시도를 다 씀)로 SQS에 들어갔습니다. 알람을 놓치지 않고, 원인을 고친 뒤 다시 처리할 수 있습니다.
 
 **최소 권한: 이력 테이블에는 PutItem과 Query만**
 
-![IAM 정책](docs/evidence/11_iam_least_privilege.png)
+![IAM 정책](docs/evidence/ko/11_iam_least_privilege.png)
 
 Lambda의 권한입니다. 대응 지시 테이블은 읽기만(Query), 이력 테이블은 추가(PutItem)와 읽기(Query)만 가능하고, 수정·삭제 권한은 없습니다.
 
 **시행착오: Twilio 11100 오류**
 
-![Twilio 오류](docs/evidence/10_twilio_error_11100.png)
+![Twilio 오류](docs/evidence/ko/10_twilio_error_11100.png)
 
 버튼을 누르면 오류 음성이 나온 원인입니다. 환경 변수에 넣은 URL 끝에 공백이 하나 있어서 Twilio가 잘못된 URL로 판단했습니다(아래 「시행착오」 참고).
 
@@ -214,57 +220,57 @@ Lambda의 권한입니다. 대응 지시 테이블은 읽기만(Query), 이력 �
 
 **① 실패 종류를 기록하고 함수를 오류로 끝낸다**
 
-![전화 실패](docs/evidence/12_call_failed_console.png)
+![전화 실패](docs/evidence/ko/12_call_failed_console.png)
 
 Twilio가 발신을 거부했으므로 "발신되지 않음"(`NOT_PLACED`)으로 분류했습니다. 응답이 오지 않는 통신 오류라면 "발신됐는지 모름"(`UNKNOWN`)이 됩니다. 둘 다 이력과 Slack에 남긴 뒤 `CallFailed`로 끝나므로, 실패가 조용히 사라지지 않습니다.
 
 **② 오퍼레이터에게 Slack으로 알린다**
 
-![Slack 실패 알림](docs/evidence/13_slack_call_failed.png)
+![Slack 실패 알림](docs/evidence/ko/13_slack_call_failed.png)
 
 담당자에게 전화가 닿지 않았으므로 오퍼레이터가 직접 연락하도록 알립니다. 이 건도 「대응 완료」 버튼으로 보고할 수 있습니다.
 
 **③ 오류 알림 메일이 온다**
 
-![전화 실패 오류 메일](docs/evidence/14_sns_mail_call_failed.png)
+![전화 실패 오류 메일](docs/evidence/ko/14_sns_mail_call_failed.png)
 
 함수가 오류로 끝났기 때문에 같은 시각(17:30)에 CloudWatch 알람이 ALARM이 되고 메일이 왔습니다. 콘솔 테스트는 동기 호출이라 DLQ에는 들어가지 않습니다. 실제 비동기 호출에서는 DLQ에도 남습니다.
 
 **④ 이력이 일어난 순서대로 정렬된다**
 
-![시간순 이력](docs/evidence/15_dynamodb_time_order.png)
+![시간순 이력](docs/evidence/ko/15_dynamodb_time_order.png)
 
 모든 기록의 처리 번호(`attempt_id`)를 처리한 시각으로 만들기 때문에 판단 → 전화 → 담당자 답 → 완료 보고 순서로 정렬됩니다. 예전에는 완료 보고의 번호를 "판단 번호 + `#done`"으로 만들어서, 완료 보고가 판단 바로 아래에 끼어 순서가 어긋났습니다. 중복을 막는 표시는 별도 행에 저장합니다.
 
-### 증거 4: 중간에 실패해도 연락과 기록이 빠지지 않음 (2026-12-07, 두 번째 리뷰 후)
+### 증거 4: Slack에 못 보내도 재전송하고, 기록은 1건씩 남음 (2026-12-07, 두 번째 리뷰 후)
 
 **① Slack에 못 보낸 알림을 재전송 대기로 둔다**
 
-![Slack 재전송 대기](docs/evidence/16_slack_queued_console.png)
+![Slack 재전송 대기](docs/evidence/ko/16_slack_queued_console.png)
 
 Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404로 실패했지만, 알림을 버리지 않고 `SLACK_QUEUED`(재전송 대기)가 되었습니다.
 
 **② 재시도로 알림이 도착한다**
 
-![재전송으로 도착한 알림](docs/evidence/17_slack_resent_message.png)
+![재전송으로 도착한 알림](docs/evidence/ko/17_slack_resent_message.png)
 
 주소를 원래대로 되돌리자, 19:22에 실패한 알림이 Lambda 재시도로 19:23에 도착했습니다(버튼도 쓸 수 있음).
 
 **③ 실패는 오류 알림 메일로도 알 수 있다**
 
-![재전송 실패로 온 메일](docs/evidence/18_sns_mail_slack_down.png)
+![재전송 실패로 온 메일](docs/evidence/ko/18_sns_mail_slack_down.png)
 
 첫 재전송이 실패한 시점에 CloudWatch 알람이 ALARM이 되어 메일이 왔습니다. 재시도가 모두 실패하면 DLQ에 남습니다.
 
 **④ 실제 전화: 답 공유와 완료는 1건만**
 
-![담당자 답과 완료 보고](docs/evidence/19_slack_answer_done_once.png)
+![담당자 답과 완료 보고](docs/evidence/ko/19_slack_answer_done_once.png)
 
 담당자가 버튼 1을 누르면 답이 버튼과 함께 공유됩니다. 「대응 완료」를 두 번 눌러도 두 번째는 "이미 기록되어 있습니다"가 됩니다(표시와 기록을 트랜잭션으로 저장).
 
 **⑤ 기록은 일어난 순서대로 4건**
 
-![시간순 4건](docs/evidence/20_dynamodb_review2_order.png)
+![시간순 4건](docs/evidence/ko/20_dynamodb_review2_order.png)
 
 판단 → 전화 → 담당자 답 → 완료 보고 4건입니다. 통화 종료 알림(completed)도 왔지만, 답의 표시를 직접 확인했기 때문에 "입력 전 종료"라는 잘못된 기록은 만들어지지 않았습니다.
 
@@ -280,6 +286,7 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 - **AWS에서 써 보고 알게 된 표시 문제**: 전화한 건에서 "전화했습니다"와 "담당자의 답" 양쪽에 「대응 완료」 버튼이 나와, 두 번째를 누르면 "이미 기록되어 있습니다"가 됐습니다. 기능은 맞아도 보는 사람이 헷갈리므로, 버튼은 담당자 답 쪽에만 두었습니다.
 - **안 받는 전화 테스트에서 "입력 없음"이 됨**: 전화를 거절하면 음성사서함이 받아서 Twilio에서는 통화 완료(18초)로 나왔습니다. 사람과 음성사서함을 구분할 수 없다는 것을 실제 환경에서 확인하고 제한으로 기록했습니다.
 - **두 번째 외부 리뷰: 중복 방지를 고친 방법 자체에 구멍이 있었음**: 첫 번째 수정에서는 "표시 → 기록"을 따로 저장해서, 중간에 실패하면 표시만 남고 다시 눌러도 "이미 기록되어 있습니다"라고 답하며 기록이 사라진다는 지적을 받았습니다. 제 테스트가 "성공한 뒤 같은 요청이 오면?"만 확인하고 "첫 저장만 성공하고 다음이 실패하면?"은 확인하지 않은 게 원인이었습니다. 가짜 DynamoDB에 일시적인 쓰기 실패와 페이지 구분을 넣을 수 있게 하고, 지적 6건을 모두 실패하는 테스트(12건)로 재현한 뒤 고쳤습니다. 트랜잭션은 가짜만으로는 진짜와의 차이를 알 수 없어서, 레이어와 같은 버전의 boto3로 보내기 직전의 형태와 진짜 오류 읽기도 확인했습니다.
+- **세 번째 외부 리뷰: 고치지 않고 "제한"으로 적은 것**: 남은 지적은 저장과 Slack 전송 사이의 틈, 지난 재전송 알림, 답과 통화 종료의 동시 처리 3건이었습니다. 모두 실제로 일어날 수 있지만, 고치려면 알림 구조(아웃박스)와 통화별 상태 저장 방식을 다시 만들어야 합니다. 기한 안에 어설프게 고치기보다, 일어나는 조건과 다음 설계를 "알려진 제한"에 솔직하게 적기로 했습니다. 함께, 과장이었던 "최종 기록과 표시는 올바름"이라는 설명도 고쳤습니다.
 - **Terraform 차이**: SQS 설정을 빠뜨려서 Terraform이 기본값으로 되돌리려 했습니다. `plan`의 숫자를 실제 환경 값과 대조하는 습관이 생겼습니다.
 
 ## 알려진 제한과 앞으로
@@ -297,7 +304,8 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 | 전화 실패 후 | 실패는 메일과 DLQ로 알리지만, 담당자 연락은 오퍼레이터가 수동으로 함 | 예비 담당자에게 자동으로 전화(당번표와 함께) |
 | "한 번만" 표시 | 멱등성과 마찬가지로 표시가 지워지지 않고 남음 | TTL로 자동 삭제 |
 | Slack 재전송 | "적어도 한 번" 보내는 방식. 실제로는 전송됐는데 타임아웃이 난 경우 등, 드물게 같은 알림이 두 번 올 수 있음 | 보낸 알림에도 "한 번만" 표시 |
-| 답과 통화 종료의 순서 | "통화 종료"가 먼저 오면 일단 "입력 전 종료"로 나온 뒤 정정됨(최종 기록과 표시는 올바름) | 통화 종료 판단을 조금 기다렸다가 하기 |
+| 답과 통화 종료의 순서 | "통화 종료"가 먼저 오면 일단 "입력 전 종료"로 나온 뒤 정정됨. 단, 드물게 (1) 재전송 대기 중이던 예전 "입력 전 종료" 알림이 정정보다 늦게 도착하거나, (2) 답과 통화 종료가 거의 동시에 처리되면 정정이 나오지 않고 서로 어긋나는 기록 2개가 남음 | 통화마다 상태를 한 건으로 모으고 조건부 쓰기로 순서를 정하기. 재전송 전에 현재 상태를 확인하고 지난 알림은 보내지 않기 |
+| 저장과 알림 사이의 틈 | 기록 저장과 Slack 전송은 별도 처리. 저장 직후 Lambda가 멈추거나, Slack 전송과 재전송 요청이 둘 다 실패하면 기록은 남지만 Slack 알림이 안 나감(로그에는 오류가 남지만 오류 알람은 울리지 않음) | "보내지 않은 알림"을 기록과 같은 트랜잭션으로 저장하고, DynamoDB Streams 등 별도 처리가 보내기(아웃박스) |
 | 오류 알림 메일 | ALARM으로 바뀔 때만 옴. ALARM이 이어지는 동안 생긴 다음 오류로는 메일이 안 옴(한 건씩의 실패는 Slack과 이력으로 알림) | 중요한 실패만 SNS로 한 건씩 직접 보내기 |
 | 예전 지시의 `requires_call` | AWS의 기존 지시에는 아직 항목이 없어서 문장 추측(보조)으로 판단 중 | 모든 지시에 true / false를 넣고, 항목 없는 지시는 등록할 수 없게 하기 |
 | 음성사서함 | 담당자가 거절·부재로 음성사서함에 연결되면 Twilio에서는 "통화 완료"가 되고 "입력 없음"으로 기록됨(사람인지 음성사서함인지 구분 불가. 오퍼레이터에게 판단을 넘기므로 연락은 빠지지 않음) | Twilio 음성사서함 감지(AMD)로 구분 |
@@ -322,5 +330,5 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 | `requirements.txt` | 레이어에 넣는 라이브러리와 버전 |
 | `.github/workflows/tests.yml` | push할 때마다 자동 테스트 실행(CI) |
 | `terraform/` | 운영 장치 5개의 Terraform 코드 |
-| `docs/` | 구성도(draw.io와 PNG), `evidence/`에 동작 확인 화면(가림 처리 완료) |
+| `docs/` | 구성도(draw.io와 PNG), `evidence/`에 동작 확인 화면(가림 처리 완료. `ko/`·`en/`은 설명을 번역한 버전), `demo/`에 전화 데모 영상 |
 | `legacy/` | 초기 로컬 실험(현재 Lambda와는 별개) |
