@@ -134,6 +134,7 @@ Fake tests alone can't catch differences from the real SDK, so for the DynamoDB 
 - Idempotency: sent an alarm that fails midway asynchronously; logs showed the same request ID arriving 3 times, with the 2nd and 3rd stopping at "the previous run stopped midway" and landing in the DLQ
 - Done button: button shown on Slack for an alarm with an instruction → pressing it records completion and replies in the channel; a second press says "already recorded"
 - Fixes after external review (2026-12-07): the assignee's answer is shared on Slack (with only one button), call failures notify operators and end with an error, history is in the order things happened, voicemail results in "no input"
+- Fixes after the second review (2026-12-07): breaking the Slack destination queues the notice and the retry delivers it once fixed; a real call's answer and completion report are each recorded once via transactions
 
 ### Evidence 1: Tracing one alarm end to end (2026-12-07)
 
@@ -234,6 +235,38 @@ Because the function ended with an error, the CloudWatch alarm went to ALARM at 
 ![Time-ordered history](docs/evidence/15_dynamodb_time_order.png)
 
 Every record's processing ID (`attempt_id`) is built from the processing time, so records line up as decision → call → assignee's answer → completion report. Previously the completion report's ID was "decision ID + `#done`", which placed it right under the decision and broke the order. The duplicate-prevention marker is now stored in a separate row.
+
+### Evidence 4: No lost notices or records even when a step fails midway (2026-12-07, after the second review)
+
+**① A notice that couldn't reach Slack is queued for resend**
+
+![Slack resend queued](docs/evidence/16_slack_queued_console.png)
+
+I ran it with the Slack destination deliberately set to a wrong URL. Sending failed with 404, but the notice was not dropped; it became `SLACK_QUEUED`.
+
+**② The retry delivers the notice**
+
+![Notice delivered by retry](docs/evidence/17_slack_resent_message.png)
+
+After restoring the destination, the notice that failed at 19:22 arrived at 19:23 through Lambda's retry (its button works too).
+
+**③ The failure is also visible through the error email**
+
+![Email sent when the resend failed](docs/evidence/18_sns_mail_slack_down.png)
+
+When the first resend failed, the CloudWatch alarm went to ALARM and an email arrived. If all retries fail, the event stays in the DLQ.
+
+**④ A real call: the answer is shared, and completion is recorded once**
+
+![Assignee answer and completion report](docs/evidence/19_slack_answer_done_once.png)
+
+When the assignee pressed 1, the answer was shared with a button. Pressing "Done" twice gives "already recorded" the second time (the marker and the record are saved in one transaction).
+
+**⑤ Four records in the order they happened**
+
+![Four records in time order](docs/evidence/20_dynamodb_review2_order.png)
+
+Decision → call → assignee's answer → completion report. The call-ended notice (completed) also arrived, but because the answer marker was checked directly, no false "hung up before input" record was created.
 
 ## Trial and error
 
