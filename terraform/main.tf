@@ -1,80 +1,63 @@
-# shifty の運用の仕組み（2026-12-04〜05 にコンソールで作ったものをそのまま移した）
-# 参考: 公式スタイルガイド「File names」— main.tf にはすべての resource と data ブロックを置く
+# shifty の本体: Lambda 関数と、ボタン結果を受け取る関数 URL
+# 2026-11〜12 にコンソールで作ったものを import で取り込んだ（設定の下書きは plan -generate-config-out で自動生成し、整理した）
+#   https://developer.hashicorp.com/terraform/language/import/generating-configuration
+# ファイルの分け方: main.tf = 本体、dynamodb.tf = テーブル、iam.tf = 権限、operations.tf = 運用の仕組み
+#   （公式スタイルガイド「File names」: コードが大きくなったら論理的なまとまりごとに分ける）
 #   https://developer.hashicorp.com/terraform/language/style#file-names
-# prevent_destroy: このリソースを削除する plan を Terraform が拒否する（誤った destroy を防ぐ）
-#   ただしコードからリソースの定義を消した場合は防げない（公式ドキュメント）
-#   https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy
 
-# ---------- 通知先（SNS） ----------
-# メールの購読は「購読の確認」のクリックが必要なのでコードでは管理しない（コンソールで確認済み）
-resource "aws_sns_topic" "alerts" {
-  name = "shifty-alerts"
+resource "aws_lambda_function" "shifty" {
+  function_name = var.function_name
+  role          = aws_iam_role.lambda.arn
+  handler       = "lambda_function.lambda_handler"
+  runtime       = "python3.15"
+  architectures = ["x86_64"]
+  memory_size   = 512
+  timeout       = 30
 
-  lifecycle {
-    prevent_destroy = true
-  }
-}
+  # AI 要約用のライブラリ（anthropic[bedrock]）。中身は requirements.txt
+  layers = ["arn:aws:lambda:${var.region}:${var.account_id}:layer:shifty-anthropic-sdk:2"]
 
-# ---------- Lambda のエラー通知 ----------
-# 5分間にエラーが1件でも出たら ALARM → SNS メール
-resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
-  alarm_name        = "shifty-lambda-errors"
-  alarm_description = "shifty Lambda (sherpa-rule-test) でエラーが1件以上発生。CloudWatch Logs を確認してください。"
+  # コードは今のところ scripts/build_zip.py で作った zip をコンソールから上げている
+  # → Terraform は設定だけを管理し、コードの中身の違いは見ない（次の段階で Terraform からのデプロイに移す）
+  filename = "../build/shifty-function-latest.zip"
 
-  namespace   = "AWS/Lambda"
-  metric_name = "Errors"
-  dimensions = {
-    FunctionName = var.function_name
-  }
-
-  statistic           = "Sum"
-  period              = 300
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  # Lambda が一度も動かなければデータがない → それは正常（良好）とみなす
-  treat_missing_data = "notBreaching"
-
-  alarm_actions = [aws_sns_topic.alerts.arn]
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-# ---------- 失敗したアラームの保管場所（DLQ） ----------
-resource "aws_sqs_queue" "alarm_dlq" {
-  name = "shifty-alarm-dlq"
-  # 原因を直して再処理する時間を確保するため、最大（14日）保管
-  message_retention_seconds = 1209600
-  # コンソールの新しい既定値は 1MB。書かないと Terraform が古い既定値 256KB に戻そうとする（2026-12-05 の plan で発見）
-  max_message_size        = 1048576
-  sqs_managed_sse_enabled = true
-
-  lifecycle {
-    prevent_destroy = true
-  }
-}
-
-# Lambda を非同期で呼び、再試行（2回）まで失敗したら保管場所へ
-resource "aws_lambda_function_event_invoke_config" "on_failure" {
-  function_name          = var.function_name
-  maximum_retry_attempts = 2
-
-  destination_config {
-    on_failure {
-      destination = aws_sqs_queue.alarm_dlq.arn
+  environment {
+    variables = {
+      CALLBACK_URL        = var.callback_url
+      NOTIFY_MODE         = var.notify_mode
+      ONCALL_PHONE_NUMBER = var.oncall_phone_number
+      SLACK_MODE          = var.slack_mode
+      TWILIO_FROM_NUMBER  = var.twilio_from_number
+      # 秘密の値ではなく、金庫の「名前」だけを渡す
+      TWILIO_SECRET_NAME = aws_secretsmanager_secret.notify.name
     }
   }
-}
-
-# ---------- 秘密の金庫（入れ物だけ） ----------
-# 値（Twilio のトークン、Slack の Webhook）はコードや状態ファイルに残さないよう、Terraform では管理しない
-resource "aws_secretsmanager_secret" "notify" {
-  name = "shifty/twilio"
 
   lifecycle {
     prevent_destroy = true
+    ignore_changes  = [filename, source_code_hash]
   }
+}
+
+# Twilio・Slack のボタン結果を受け取る入口。認証は「なし」にし、コードの中で署名を確認する
+resource "aws_lambda_function_url" "shifty" {
+  function_name      = aws_lambda_function.shifty.function_name
+  authorization_type = "NONE"
+}
+
+# 関数 URL を誰でも呼べるようにする許可（関数 URL の認証が NONE のときに必要な 2 つ）
+resource "aws_lambda_permission" "function_url_public" {
+  statement_id           = "FunctionURLAllowPublicAccess"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = aws_lambda_function.shifty.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "function_url_invoke" {
+  statement_id             = "FunctionURLAllowInvokeAction"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.shifty.function_name
+  principal                = "*"
+  invoked_via_function_url = true
 }

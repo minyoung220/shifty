@@ -1,4 +1,7 @@
 # コピーして terraform.tfvars にし、自分の値を入れる（terraform.tfvars は .gitignore 済み、公開しない）
-# 環境変数 TF_VAR_account_id / TF_VAR_secret_arn で渡す場合はこのファイルは不要
-account_id = "123456789012"
-secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:shifty/twilio-AbCdEf"
+# 環境変数 TF_VAR_<名前> で渡す場合はこのファイルは不要
+account_id          = "123456789012"
+callback_url        = "https://example.lambda-url.ap-northeast-1.on.aws/"
+oncall_phone_number = "+810000000000"
+secret_arn          = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:shifty/twilio-AbCdEf"
+twilio_from_number  = "+10000000000"
