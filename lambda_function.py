@@ -129,6 +129,10 @@ def decide_and_save(event):
         "matched_rules": matched_rules,
         "search_key": make_search_key(alarm)
     }
+    # 指示の設定の問題（requires_call の打ち間違いなど）も記録に残す（2 回目のレビュー）
+    warnings = phone.rule_warnings(matched_rules)
+    if warnings:
+        history_item["rule_warnings"] = warnings
 
     # 7. 既存の記録を上書きしない条件で保存
     # 保存に失敗するとエラーになり、下の成功結果は返さない
@@ -149,6 +153,8 @@ def decide_and_save(event):
         "search_key": history_item["search_key"],
         "history_saved": True
     }
+    if warnings:
+        result["rule_warnings"] = warnings
 
     # 9. 必要なら AI 要約 → 担当者に電話（判断の記録はすでに保存済み）
     if notify["mode"] != "off" and phone.should_call(decision, matched_rules):
@@ -160,12 +166,10 @@ def decide_and_save(event):
     return result
 
 
-# Slack が失敗しても判断の記録はすでに保存済みなので、結果に失敗を残すだけ
+# Slack が失敗しても判断の記録はすでに保存済み。知らせは再送に回す（deliver）
 def share_rule(history_item, slack_mode):
-    try:
-        return slack.post_rule(history_item, slack_mode)
-    except Exception as error:
-        return {"status": "SLACK_FAILED", "error": str(error)[:200]}
+    return deliver(slack.build_rule_message(history_item), history_item["event_id"],
+                   history_item["attempt_id"], slack_mode)
 
 
 # ---------- 担当者への電話 ----------
@@ -253,15 +257,16 @@ def request_call(history_item, notify, history_table):
         call_failure = ("NOT_PLACED" if isinstance(error, phone.CallNotPlaced)
                         else "UNKNOWN")
 
-    # 3-2. オペレーターの Slack チャンネルに状況を共有（失敗しても電話の記録の保存は続ける）
+    # 3-2. オペレーターの Slack チャンネルに状況を共有（失敗したら再送に回し、電話の記録の保存は続ける）
+    #      実際に電話したときは、後から届く「担当者の回答」（出なかった場合も）にボタンを付ける
+    #      → 同じ報告のボタンが 2 つ並ばないようにする（2026-12-07）
     slack_result = {}
-    slack_error = None
     if notify["slack_mode"] != "off":
-        try:
-            slack_result = slack.post_summary(
-                history_item, summary["text"], status, notify["slack_mode"])
-        except Exception as error:
-            slack_error = str(error)[:200]
+        slack_result = deliver(
+            slack.build_message(history_item, summary["text"], status),
+            history_item["event_id"], history_item["attempt_id"],
+            notify["slack_mode"], with_button=status != "CALL_REQUESTED")
+    slack_error = slack_result.get("error")
 
     # 4. 電話の記録を新しい履歴として保存（検索キーがないので類似アラーム検索には混ざらない）
     processed_at = datetime.now(timezone.utc).isoformat()
@@ -284,7 +289,6 @@ def request_call(history_item, notify, history_table):
     if slack_result.get("status"):
         call_item["slack_status"] = slack_result["status"]
     if slack_error:
-        call_item["slack_status"] = "SLACK_FAILED"
         call_item["slack_error"] = slack_error
 
     history_table.put_item(
@@ -517,24 +521,32 @@ def handle_button(event):
     reply = http_response(200, phone.reply_twiml(
         replies.get(language, replies["ja-JP"]), language))
     call_sid = params.get("CallSid", "")
-    if call_sid and not claim_once(history_table, f"answer#{call_sid}", event_id):
-        print(f"duplicate answer skipped: event_id={event_id}")
-        return reply
-
     item = new_record(event_id, "assignee", decision, attempt_id)
     item["digits"] = digits
+    corrects = None
     if call_sid:
         item["call_sid"] = call_sid
-    save_record(history_table, item)
+        # ボタンの処理が遅れている間に「通話終了」が先に届き、「入力前に終了」と共有済みなら、
+        # この回答で訂正する。どの記録を訂正したかも残す（2 回目のレビュー）
+        earlier = find_once(history_table, f"status#{call_sid}")
+        if earlier and earlier.get("decision") == "ASSIGNEE_HUNG_UP":
+            corrects = earlier["decision"]
+            item["corrects_attempt_id"] = earlier.get("record_attempt_id")
+        if not save_once(history_table, f"answer#{call_sid}", item):
+            print(f"duplicate answer skipped: event_id={event_id}")
+            return reply
+    else:
+        save_record(history_table, item)
 
-    # 6. オペレーターにも担当者の回答を共有（失敗しても電話の返事は返す）
-    share_answer(event_id, attempt_id, decision, notify["slack_mode"])
+    # 6. オペレーターにも担当者の回答を共有（失敗したら再送に回し、電話の返事は返す）
+    share_answer(event_id, attempt_id, decision, notify["slack_mode"], corrects)
     return reply
 
 
 # 通話の最終状態（Twilio の StatusCallback）を記録する（2026-12-07）
 # - busy / no-answer / failed / canceled → 担当者に届かなかったので記録して Slack で知らせる
 # - completed で、ボタンの回答がない → 案内の途中で切れたとして記録
+#   （回答が後から届いたら、回答の側で訂正する）
 # - completed で、ボタンの回答がある → 回答の記録で十分なので何もしない
 def handle_call_status(history_table, notify, params, event_id, attempt_id):
     call_status = params.get("CallStatus", "")
@@ -542,7 +554,8 @@ def handle_call_status(history_table, notify, params, event_id, attempt_id):
     ok = http_response(200, "", "text/plain")
 
     if call_status == "completed":
-        if has_answer(history_table, event_id, call_sid):
+        # 回答の「1 回だけ」の印を直接引く → 履歴が何ページあっても見落とさない
+        if find_once(history_table, f"answer#{call_sid}"):
             return ok
         decision = "ASSIGNEE_HUNG_UP"
     elif call_status in phone.CALL_STATUS_RESULTS:
@@ -550,36 +563,70 @@ def handle_call_status(history_table, notify, params, event_id, attempt_id):
     else:
         return ok
 
-    if call_sid and not claim_once(history_table, f"status#{call_sid}", event_id):
-        return ok
-
     item = new_record(event_id, "twilio", decision, attempt_id)
     item["call_status"] = call_status
     if call_sid:
         item["call_sid"] = call_sid
-    save_record(history_table, item)
+        if not save_once(history_table, f"status#{call_sid}", item):
+            return ok
+    else:
+        save_record(history_table, item)
     share_answer(event_id, attempt_id, decision, notify["slack_mode"])
     return ok
 
 
-# この通話にボタンの回答がすでに記録されているか
-def has_answer(history_table, event_id, call_sid):
-    items = history_table.query(
-        KeyConditionExpression=Key("event_id").eq(event_id),
-        ConsistentRead=True
-    )["Items"]
-    return any(i.get("actor") == "assignee" and i.get("call_sid") == call_sid
-               for i in items)
-
-
-def share_answer(event_id, related_attempt_id, decision, slack_mode):
+def share_answer(event_id, related_attempt_id, decision, slack_mode, corrects=None):
     if slack_mode == "off":
         return
+    result = deliver(slack.build_answer_message(event_id, decision, corrects),
+                     event_id, related_attempt_id, slack_mode)
+    print(f"answer shared: {result['status']}")
+
+
+# ---------- Slack への知らせと再送（2 回目のレビュー） ----------
+# Slack に送れなかった知らせは、この関数自身を非同期で呼び出して再送する。
+# 非同期の呼び出しは、失敗すると Lambda が 2 回まで再試行し、それでもだめなら
+# DLQ に残り、エラー通知のメールが届く（アラームの取りこぼし防止と同じ仕組みを使う）
+NOTICE_KEY = "shifty_notice"
+
+
+# 送れたら Slack の結果、送れなければ {"status": SLACK_QUEUED（再送待ち）/ SLACK_FAILED, "error": ...}
+def deliver(text, event_id, attempt_id, slack_mode, with_button=True):
+    target = {"event_id": event_id, "attempt_id": attempt_id}
     try:
-        result = slack.post_answer(event_id, related_attempt_id, decision, slack_mode)
-        print(f"answer shared: {result['status']}")
+        return slack.send(text, target, slack_mode, with_button)
     except Exception as error:
-        print(f"answer share failed: {str(error)[:200]}")
+        detail = str(error)[:200]
+        print(f"slack send failed: {detail}")
+    notice = dict(target, text=text, with_button=with_button)
+    try:
+        queue_notice(notice)
+        return {"status": "SLACK_QUEUED", "error": detail, "text": text}
+    except Exception as error:
+        # 再送の予約もできなかった（Lambda の呼び出し権限がないなど）
+        print(f"[ERROR] slack resend could not be queued: {type(error).__name__}")
+        return {"status": "SLACK_FAILED", "error": detail, "text": text}
+
+
+def queue_notice(notice):
+    boto3.client("lambda").invoke(
+        FunctionName=os.environ["AWS_LAMBDA_FUNCTION_NAME"],
+        InvocationType="Event",
+        Payload=json.dumps({NOTICE_KEY: notice}, ensure_ascii=False).encode("utf-8"),
+    )
+
+
+# 再送の呼び出し: Slack に送るだけ（判断・電話・冪等性の印はやり直さない）
+# 送れなければエラーにする → Lambda の再試行 → DLQ・エラー通知メール
+def send_notice(notice):
+    slack_mode = read_notify_settings()["slack_mode"]
+    if slack_mode == "off":
+        return {"notice": "SKIPPED", "event_id": notice.get("event_id")}
+    result = slack.send(notice["text"],
+                        {"event_id": notice["event_id"], "attempt_id": notice["attempt_id"]},
+                        slack_mode, notice.get("with_button", True))
+    print(f"notice resent: {result['status']}")
+    return {"notice": result["status"], "event_id": notice["event_id"]}
 
 
 # 新しい履歴の1行（キーは時刻から始まるので、照会すると時刻順に並ぶ）
@@ -605,29 +652,83 @@ def save_record(history_table, item):
     )
 
 
-# 「1 回だけ」の印を付ける。付けられたら True、すでにあれば False
+NEW_ITEM_ONLY = "attribute_not_exists(event_id) AND attribute_not_exists(attempt_id)"
+
+
+# 「1 回だけ」の印と記録を、1 つのトランザクションで保存する（2 回目のレビュー）
+# → 両方保存されるか、どちらも保存されないか。印だけ残って記録が消えることがない
+# 保存できたら True、印がすでにある（重複）なら False
 # 印は "once#..." という別のキーに置くので、アラーム履歴の照会には混ざらない。
 # 重複の判定（印）と、履歴の並び順（時刻から始まるキー）を分けるための仕組み（2026-12-07）
-def claim_once(history_table, key, event_id):
+def save_once(history_table, key, item):
+    marker = {
+        "event_id": f"once#{key}",
+        "attempt_id": "CLAIMED",
+        "actor": "shifty-dedupe",
+        "stamped_at": item["processed_at"],
+        "alarm_event_id": item["event_id"],
+        # 印から、どの記録か・どんな結果だったかがわかるようにする（訂正で使う）
+        "record_attempt_id": item["attempt_id"],
+        "decision": item["decision"],
+    }
     try:
-        history_table.put_item(
-            Item={
-                "event_id": f"once#{key}",
-                "attempt_id": "CLAIMED",
-                "actor": "shifty-dedupe",
-                "stamped_at": datetime.now(timezone.utc).isoformat(),
-                "alarm_event_id": event_id,
-            },
-            ConditionExpression=(
-                "attribute_not_exists(event_id) "
-                "AND attribute_not_exists(attempt_id)"
-            )
-        )
+        history_table.meta.client.transact_write_items(TransactItems=[
+            {"Put": {"TableName": history_table.name, "Item": marker,
+                     "ConditionExpression": NEW_ITEM_ONLY}},
+            {"Put": {"TableName": history_table.name, "Item": item,
+                     "ConditionExpression": NEW_ITEM_ONLY}},
+        ])
         return True
     except Exception as error:
-        if not is_conditional_failure(error):
-            raise
+        if is_marker_taken(error):
+            return False
+        raise
+
+
+# トランザクションが「1 つ目（印）がすでにある」ために取り消されたか
+def is_marker_taken(error):
+    response = getattr(error, "response", None) or {}
+    if response.get("Error", {}).get("Code") != "TransactionCanceledException":
         return False
+    reasons = response.get("CancellationReasons") or []
+    if reasons:
+        return (reasons[0] or {}).get("Code") == "ConditionalCheckFailed"
+    return "[ConditionalCheckFailed" in response.get("Error", {}).get("Message", "")
+
+
+# 「1 回だけ」の印を引く（なければ None）。印はキーが決まっているので 1 件だけ読む
+def find_once(history_table, key):
+    items = history_table.query(
+        KeyConditionExpression=Key("event_id").eq(f"once#{key}"),
+        ConsistentRead=True
+    )["Items"]
+    return items[0] if items else None
+
+
+# アラーム 1 件の履歴を最後のページまで読む（DynamoDB は 1MB ごとにページを区切る）
+def query_items(history_table, event_id, newest_first=False):
+    start = None
+    while True:
+        params = {"KeyConditionExpression": Key("event_id").eq(event_id),
+                  "ScanIndexForward": not newest_first,
+                  "ConsistentRead": True}
+        if start:
+            params["ExclusiveStartKey"] = start
+        response = history_table.query(**params)
+        yield from response["Items"]
+        start = response.get("LastEvaluatedKey")
+        if not start:
+            return
+
+
+# 更新前の形式（キーが「元の処理番号#done」）で保存された完了報告があるか（2 回目のレビュー）
+# 古い記録には新しい「1 回だけ」の印がないため、キーで直接確かめる
+def has_old_done(history_table, event_id, related):
+    return bool(history_table.query(
+        KeyConditionExpression=(Key("event_id").eq(event_id)
+                                & Key("attempt_id").eq(f"{related}#done")),
+        ConsistentRead=True
+    )["Items"])
 
 
 # ---------- オペレーターの「対応完了」（関数URL を Slack が呼ぶ、2026-12-07） ----------
@@ -666,11 +767,12 @@ def handle_slack_action(event):
     # 4. 完了の記録を新しい履歴として保存。2回押されても（2人が押しても）記録は1つだけ
     #    以前はキーを「元の処理番号#done」に固定していたが、照会したとき時刻順に並ばなかった
     #    → 重複の判定は「1 回だけ」の印で行い、記録のキーは時刻から始める（2026-12-07）
+    #    印と記録は 1 つのトランザクションで保存し、古い形式の記録も確かめる（2 回目のレビュー）
     history_table = boto3.resource("dynamodb").Table("shifty-history")
-    if claim_once(history_table, f"done#{event_id}#{related}", event_id):
-        item = new_record(event_id, "operator", "OPERATOR_DONE", related)
-        item["slack_user_id"] = user_id
-        save_record(history_table, item)
+    item = new_record(event_id, "operator", "OPERATOR_DONE", related)
+    item["slack_user_id"] = user_id
+    if (not has_old_done(history_table, event_id, related)
+            and save_once(history_table, f"done#{event_id}#{related}", item)):
         message = f":white_check_mark: <@{user_id}> さんが対応完了を報告しました（event_id: {event_id}）"
     else:
         message = f"この対応完了はすでに記録されています（event_id: {event_id}）"
@@ -685,14 +787,9 @@ def handle_slack_action(event):
     return http_response(200, "", "text/plain")
 
 
-# 聞き直し用: この処理について作った電話の要約を履歴から探す
+# 聞き直し用: この処理について作った電話の要約を履歴から探す（次のページも読む）
 def find_call_summary(history_table, event_id, attempt_id):
-    response = history_table.query(
-        KeyConditionExpression=Key("event_id").eq(event_id),
-        ScanIndexForward=False,
-        ConsistentRead=True
-    )
-    for item in response["Items"]:
+    for item in query_items(history_table, event_id, newest_first=True):
         if (item.get("actor") == "shifty-caller"
                 and item.get("related_attempt_id") == attempt_id):
             return item.get("summary", "")
@@ -708,6 +805,10 @@ def lambda_handler(event, context):
         if "x-slack-signature" in (event.get("headers") or {}):
             return handle_slack_action(event)
         return handle_button(event)
+
+    # Slack の再送（この関数が自分を非同期で呼んだもの。IAM の権限がないと呼べない）
+    if NOTICE_KEY in event:
+        return send_notice(event[NOTICE_KEY])
 
     action = event.get("action")
 

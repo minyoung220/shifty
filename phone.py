@@ -17,8 +17,12 @@ TWILIO_API = "https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json"
 # 指示の action にこの言葉があれば、担当者への連絡が必要とみなす
 # （韓国語・日本語・英語の指示に対応するため、韓国語の「연락」も判定語として残している）
 CONTACT_WORDS = ("연락", "連絡", "contact")
-# ただし「連絡不要」のような打ち消しがあれば電話しない（2026-12-07 レビューで発見）
-NO_CALL_WORDS = ("不要", "불필요", "no contact", "not contact")
+# ただし「連絡不要」のように、連絡のすぐ後ろに打ち消しがあれば電話しない（2026-12-07 レビューで発見）
+# 文のどこかに「不要」があるだけでは打ち消しとみなさない
+# （「不要な作業をせず担当者へ連絡」で電話しなかった、2 回目のレビューで発見）
+NO_CALL_PHRASES = ("連絡不要", "連絡は不要", "連絡しない", "連絡はしない", "連絡せず",
+                   "연락 불필요", "연락불필요", "연락하지", "연락 안",
+                   "no contact", "not contact", "don't contact")
 
 # 音声案内。SAY_LANGUAGE で言語を選ぶ（ko-KR は韓国語の音声案内用のデータ）
 BUTTON_GUIDE = {
@@ -31,26 +35,47 @@ NO_INPUT = {
 }
 
 
+# 指示の requires_call を読む: True / False、項目なしは None、読めない値は "INVALID"
+# コンソールで文字列の "true" / "false" と入れた場合も受け付ける
+def read_call_flag(rule):
+    flag = rule.get("requires_call")
+    if flag is None or isinstance(flag, bool):
+        return flag
+    text = str(flag).strip().lower()
+    if text in ("true", "false"):
+        return text == "true"
+    return "INVALID"
+
+
 # いつ電話するか: ① 合う指示がないとき ② 指示の requires_call が true のとき
-# requires_call がない古い指示は、指示の文に「連絡」があるか（打ち消しなし）で判断する
+# requires_call がない古い指示は、指示の文に「連絡」があるか（すぐ後ろの打ち消しなし）で判断する
 # → 人が読む説明（action）と、プログラムが判断に使う値（requires_call）を分ける（2026-12-07）
+# requires_call が読めない値（"tru" など）なら安全側に倒して電話する。
+# 打ち間違いを「電話しない」と受け取ると、必要な連絡が黙って抜けるため（2 回目のレビュー）
 def should_call(decision, matched_rules):
     if decision == "NO_APPLICABLE_RULE":
         return True
 
     for rule in matched_rules:
-        flag = rule.get("requires_call")
-        if flag is not None:
-            # コンソールで文字列の "true" と入れた場合も受け付ける
-            if flag is True or str(flag).strip().lower() == "true":
-                return True
+        flag = read_call_flag(rule)
+        if flag is True or flag == "INVALID":
+            return True
+        if flag is False:
             continue
         action = str(rule.get("action", ""))
         if (any(word in action for word in CONTACT_WORDS)
-                and not any(word in action for word in NO_CALL_WORDS)):
+                and not any(phrase in action for phrase in NO_CALL_PHRASES)):
             return True
 
     return False
+
+
+# 指示の設定の問題（オペレーターに見せて、指示を直してもらう）
+def rule_warnings(matched_rules):
+    return [f"指示「{rule.get('keyword')}」の requires_call が読めない値です"
+            f"（{str(rule.get('requires_call'))[:20]}）。true か false にしてください。"
+            "安全のため、電話が必要な指示として扱いました"
+            for rule in matched_rules if read_call_flag(rule) == "INVALID"]
 
 
 # Twilio に渡す通話の台本（TwiML）: 要約を読む → ボタン1桁を受け取る → 結果をコールバック先へ

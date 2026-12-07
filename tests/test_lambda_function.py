@@ -10,17 +10,56 @@ from pathlib import Path
 
 # ---------- 偽の DynamoDB ----------
 
+class FakeCondition:
+    # Key("a").eq(1) & Key("b").eq(2) のように条件をつなげられる（本物と同じ書き方）
+    def __init__(self, parts):
+        self.parts = parts
+
+    def __and__(self, other):
+        return FakeCondition(self.parts + other.parts)
+
+
 class FakeKey:
     def __init__(self, name):
         self.name = name
 
     def eq(self, value):
-        return ("eq", self.name, value)
+        return FakeCondition([(self.name, value)])
 
 
 class ConditionalCheckFailed(Exception):
     # 本物の boto3 のエラーのように response の中にエラーコードを入れる
     response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+
+class TransactionCanceled(Exception):
+    # 本物と同じく、どの操作が条件に引っかかったかを CancellationReasons に入れる
+    def __init__(self, codes):
+        super().__init__("Transaction cancelled [" + ", ".join(codes) + "]")
+        self.response = {
+            "Error": {"Code": "TransactionCanceledException", "Message": str(self)},
+            "CancellationReasons": [{"Code": code} for code in codes],
+        }
+
+
+class FakeDynamoClient:
+    """table.meta.client の偽物。トランザクション（全部保存するか、何も保存しないか）"""
+
+    def __init__(self, table):
+        self.table = table
+
+    def transact_write_items(self, TransactItems):
+        table = self.table
+        puts = [op["Put"] for op in TransactItems]
+        assert all(p["TableName"] == table.name for p in puts)
+        assert all(p.get("ConditionExpression") for p in puts)
+        table.check_failure([p["Item"] for p in puts])
+        codes = ["ConditionalCheckFailed" if table.exists(p["Item"]) else "None"
+                 for p in puts]
+        if any(code != "None" for code in codes):
+            raise TransactionCanceled(codes)
+        for p in puts:
+            table.items.append(dict(p["Item"]))
 
 
 class FakeTable:
@@ -31,17 +70,30 @@ class FakeTable:
         self.items = []
         self.query_calls = []
         self.put_calls = 0
+        self.meta = types.SimpleNamespace(client=FakeDynamoClient(self))
+        # 1 ページに返す最大件数（本物は 1MB ごとに区切る。テストで小さくして再現する）
+        self.page_size = None
+        # この条件に合う項目を書こうとしたら 1 回だけ失敗する（一時的な障害の再現）
+        self.fail_on = None
 
     def scan(self, **kwargs):
         raise AssertionError("Scan を使ってはいけません。")
 
+    def exists(self, item):
+        return any(old[self.partition_key] == item[self.partition_key]
+                   and old[self.sort_key] == item[self.sort_key]
+                   for old in self.items)
+
+    def check_failure(self, items):
+        if self.fail_on and any(self.fail_on(i) for i in items):
+            self.fail_on = None
+            raise RuntimeError("DynamoDB に一時的に書き込めませんでした")
+
     def put_item(self, Item, ConditionExpression=None):
         self.put_calls += 1
-        for old in self.items:
-            same_pk = old[self.partition_key] == Item[self.partition_key]
-            same_sk = old[self.sort_key] == Item[self.sort_key]
-            if ConditionExpression and same_pk and same_sk:
-                raise ConditionalCheckFailed("すでにある記録")
+        self.check_failure([Item])
+        if ConditionExpression and self.exists(Item):
+            raise ConditionalCheckFailed("すでにある記録")
         self.items.append(dict(Item))
 
     def query(self, KeyConditionExpression, Limit=None,
@@ -58,10 +110,15 @@ class FakeTable:
                 IndexName, KeyConditionExpression, Limit,
                 ScanIndexForward, ConsistentRead, ExclusiveStartKey)
 
-        _, key_name, key_value = KeyConditionExpression
+        (key_name, key_value), *sort_conditions = KeyConditionExpression.parts
         assert key_name == self.partition_key
 
         rows = [i for i in self.items if i[key_name] == key_value]
+        for name, value in sort_conditions:
+            assert name == self.sort_key
+            rows = [r for r in rows if r[name] == value]
+        if self.page_size and (Limit is None or Limit > self.page_size):
+            Limit = self.page_size
         if self.sort_key:
             rows.sort(key=lambda i: i[self.sort_key],
                       reverse=not ScanIndexForward)
@@ -97,7 +154,7 @@ class FakeTable:
         assert index_name == "search_key-index"
         if consistent:
             raise AssertionError("GSI は ConsistentRead に対応していません。")
-        _, key_name, key_value = condition
+        (key_name, key_value), = condition.parts
         assert key_name == "search_key"
 
         def order(item):
@@ -1353,6 +1410,189 @@ class ReviewFixTests(BaseCase):
         self.assertEqual(result["call"]["status"], "CALL_REQUESTED")
         self.assertIsNone(done_button(self.sent[0]["body"]["blocks"]))
         self.assertIn("担当者に電話しました", self.sent[0]["body"]["text"])
+
+
+# ---------- 2026-12-07 2 回目のレビュー: 途中で失敗しても記録と連絡が抜けないか ----------
+# これまでのテストは「成功した後に同じ要求がもう一度来たら？」が中心だった。
+# ここでは「最初の保存だけ成功して、次の作業が失敗したら？」を確かめる。
+
+class FakeLambdaClient:
+    """boto3.client("lambda") の偽物。非同期呼び出し（再送の予約）を覚えておく"""
+
+    def __init__(self):
+        self.invocations = []
+
+    def invoke(self, FunctionName, InvocationType, Payload):
+        self.invocations.append({"FunctionName": FunctionName,
+                                 "InvocationType": InvocationType,
+                                 "Payload": _json.loads(Payload)})
+        return {"StatusCode": 202}
+
+
+QUEUE_ENV = dict(LIVE_SLACK_BUTTON_ENV, AWS_LAMBDA_FUNCTION_NAME="sherpa-rule-test")
+
+
+class SecondReviewTests(BaseCase):
+    def setUp(self):
+        super().setUp()
+        FakeAI.calls = []
+        FakeAI.reply = "テスト要約です。"
+        FakeAI.fail = None
+        self.sent = []
+        self.slack_down = False
+        self.lambda_client = FakeLambdaClient()
+
+    def fake_urlopen(self, request, timeout):
+        if self.slack_down:
+            raise slack.urllib.error.URLError("slack is down")
+        self.sent.append({"url": request.full_url,
+                          "body": _json.loads(request.data.decode())})
+        return FakeResponse(b"ok")
+
+    def run_env(self, env, event, context=None):
+        with mock.patch.dict(os.environ, env, clear=False), \
+                mock.patch.object(slack.urllib.request, "urlopen", self.fake_urlopen), \
+                mock.patch.object(fake_boto3, "client",
+                                  lambda service: self.lambda_client, create=True):
+            return lambda_function.lambda_handler(event, context)
+
+    def records(self, actor):
+        return [i for i in self.history.items if i.get("actor") == actor]
+
+    # ① 印と記録はいっしょに保存する（印だけ残って記録が消える、を防ぐ）
+    def test_81_done_report_is_not_lost_when_saving_fails(self):
+        self.history.fail_on = lambda item: item.get("actor") == "operator"
+        with self.assertRaises(RuntimeError):
+            self.run_env(SLACK_ENV, slack_click("g-81", "A#81"))
+        self.assertEqual(self.history.items, [])       # 「1 回だけ」の印も残らない
+        # もう一度押せば、今度は記録される（「すでに記録されています」と嘘をつかない）
+        self.run_env(dict(SLACK_ENV, SLACK_MODE="live"), slack_click("g-81", "A#81"))
+        self.assertEqual(len(self.records("operator")), 1)
+        self.assertIn("対応完了を報告しました", self.sent[-1]["body"]["text"])
+
+    def test_82_phone_answer_is_not_lost_when_saving_fails(self):
+        self.history.fail_on = lambda item: item.get("actor") == "assignee"
+        with self.assertRaises(RuntimeError):
+            self.run_env(BUTTON_ENV, button_request("1", call_sid="CA82"))
+        self.assertEqual(self.history.items, [])
+        result = self.run_env(BUTTON_ENV, button_request("1", call_sid="CA82"))
+        self.assertEqual(result["statusCode"], 200)
+        self.assertEqual(len(self.records("assignee")), 1)
+
+    def test_83_call_status_is_not_lost_when_saving_fails(self):
+        self.history.fail_on = lambda item: item.get("actor") == "twilio"
+        with self.assertRaises(RuntimeError):
+            self.run_env(BUTTON_ENV, status_request("no-answer", call_sid="CA83"))
+        self.assertEqual(self.history.items, [])
+        self.run_env(BUTTON_ENV, status_request("no-answer", call_sid="CA83"))
+        self.assertEqual(self.records("twilio")[0]["decision"], "CALL_NO_ANSWER")
+
+    # ② Slack に送れなかった知らせは、非同期の再送に回す（再試行 2 回 → DLQ・エラーメール）
+    def test_84_failed_answer_share_is_queued_and_resent(self):
+        self.slack_down = True
+        result = self.run_env(QUEUE_ENV, button_request("1", call_sid="CA84"))
+        self.assertEqual(result["statusCode"], 200)        # 担当者への返事は止めない
+        self.assertEqual(len(self.lambda_client.invocations), 1)
+        queued = self.lambda_client.invocations[0]
+        self.assertEqual(queued["InvocationType"], "Event")
+        self.assertEqual(queued["FunctionName"], "sherpa-rule-test")
+        # Slack が直ったら、再送の呼び出しで同じ知らせとボタンが届く
+        self.slack_down = False
+        resent = self.run_env(QUEUE_ENV, queued["Payload"], FakeContext("req-84"))
+        self.assertEqual(resent["notice"], "SLACK_SENT")
+        self.assertIn("担当者の回答", self.sent[0]["body"]["text"])
+        button = done_button(self.sent[0]["body"]["blocks"])
+        self.assertEqual(_json.loads(button["value"]),
+                         {"event_id": "b-1", "attempt_id": "A#1"})
+
+    def test_85_resend_failure_raises_for_lambda_retry_and_dlq(self):
+        self.slack_down = True
+        self.run_env(QUEUE_ENV, button_request("2", call_sid="CA85"))
+        notice = self.lambda_client.invocations[0]["Payload"]
+        with self.assertRaises(RuntimeError):
+            self.run_env(QUEUE_ENV, notice, FakeContext("req-85"))
+        # 再送は判断・電話をやり直さない（冪等性の印も、アラームの判断も増えない）
+        self.assertEqual(self.records("shifty"), [])
+        self.assertEqual([i for i in self.history.items
+                          if i["event_id"].startswith("request#")], [])
+
+    def test_86_failed_alarm_messages_are_queued(self):
+        self.slack_down = True
+        env = dict(QUEUE_ENV, NOTIFY_MODE="dry_run")
+        called = self.run_env(env, alarm_event("g-86", message="unknown"))
+        self.assertEqual(called["call"]["slack_status"], "SLACK_QUEUED")
+        self.assertEqual(self.records("shifty-caller")[0]["slack_status"], "SLACK_QUEUED")
+        notice = self.lambda_client.invocations[0]["Payload"]["shifty_notice"]
+        self.assertIn("event_id: g-86", notice["text"])
+        self.assertEqual(notice["attempt_id"], called["attempt_id"])
+        # 指示があるアラーム（電話なし）の知らせも同じ
+        matched = self.run_env(env, alarm_event("g-86b"))
+        self.assertEqual(matched["slack"]["status"], "SLACK_QUEUED")
+        self.assertEqual(len(self.lambda_client.invocations), 2)
+
+    # ③ 届く順番が逆でも、最後は正しい状態にそろえる
+    def test_87_late_answer_corrects_hang_up_notice(self):
+        # ボタンの処理が遅れている間に「通話終了」が先に届いた
+        self.run_env(LIVE_SLACK_BUTTON_ENV, status_request("completed", call_sid="CA87"))
+        self.run_env(LIVE_SLACK_BUTTON_ENV, button_request("1", call_sid="CA87"))
+        hang_up = self.records("twilio")[0]
+        answer = self.records("assignee")[0]
+        self.assertEqual(hang_up["decision"], "ASSIGNEE_HUNG_UP")
+        self.assertEqual(answer["decision"], "ASSIGNEE_RESPOND")
+        self.assertEqual(answer["corrects_attempt_id"], hang_up["attempt_id"])
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("訂正", self.sent[1]["body"]["text"])
+        self.assertIn("対応する", self.sent[1]["body"]["text"])
+
+    def test_88_answer_is_found_even_when_history_has_many_pages(self):
+        self.history.page_size = 2
+        for n in range(5):
+            self.history.items.append({"event_id": "b-1", "actor": "shifty",
+                                       "attempt_id": f"2000-01-01T00:00:0{n}#x"})
+        self.run_env(BUTTON_ENV, button_request("1", call_sid="CA88"))
+        self.run_env(BUTTON_ENV, status_request("completed", call_sid="CA88"))
+        self.assertEqual(self.records("twilio"), [])       # 回答はあるので「途中で切れた」にしない
+
+    def test_89_replay_finds_summary_on_a_later_page(self):
+        self.history.page_size = 1
+        self.history.items += [
+            {"event_id": "b-1", "attempt_id": "2000-01-01T00:00:01#c",
+             "actor": "shifty-caller", "related_attempt_id": "A#1", "summary": "要約89"},
+            {"event_id": "b-1", "attempt_id": "2000-01-01T00:00:02#t", "actor": "twilio"},
+            {"event_id": "b-1", "attempt_id": "2000-01-01T00:00:03#o", "actor": "operator"},
+        ]
+        result = self.run_env(BUTTON_ENV, button_request("9"))
+        self.assertIn("要約89", result["body"])
+
+    # ④ 設定の打ち間違いを「電話しない」と受け取らない
+    def test_90_bad_requires_call_value_calls_and_warns(self):
+        self.assertTrue(phone.should_call(
+            "RULE_MATCHED", [{"action": "担当者に連絡", "requires_call": "tru"}]))
+        self.assertTrue(phone.should_call(
+            "RULE_MATCHED", [{"action": "静観", "requires_call": "yes"}]))
+        self.assertFalse(phone.should_call(
+            "RULE_MATCHED", [{"action": "担当者に連絡", "requires_call": " False "}]))
+        self.rules.items.append(dict(RULE, keyword="disk full", action="担当者に連絡",
+                                     requires_call="tru"))
+        result = self.run_env(SLACK_ENV, alarm_event("g-90", message="DB disk full"))
+        self.assertIn("call", result)                       # 安全側（電話する）
+        self.assertTrue(result["rule_warnings"])
+        self.assertIn("requires_call", result["call"]["slack_text"])   # オペレーターにも見える
+        self.assertEqual(self.records("shifty")[0]["rule_warnings"], result["rule_warnings"])
+
+    def test_91_negation_counts_only_right_after_contact(self):
+        self.assertTrue(phone.should_call(
+            "RULE_MATCHED", [{"action": "不要な作業をせず担当者へ連絡"}]))
+        self.assertFalse(phone.should_call(
+            "RULE_MATCHED", [{"action": "担当者への連絡は不要"}]))
+
+    # ⑤ 更新前の形式で保存された完了報告も「記録済み」とみなす
+    def test_92_old_style_done_record_is_respected(self):
+        self.history.items.append({
+            "event_id": "g-92", "attempt_id": "A#92#done", "actor": "operator",
+            "decision": "OPERATOR_DONE", "related_attempt_id": "A#92"})
+        self.run_env(SLACK_ENV, slack_click("g-92", "A#92"))
+        self.assertEqual(len(self.records("operator")), 1)
 
 
 if __name__ == "__main__":

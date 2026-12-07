@@ -54,8 +54,14 @@ def build_message(history_item, summary_text, call_status):
         f"判断: {DECISION_LABELS.get(decision, decision)}",
         f"要約: {summary_text}",
         f"電話: {CALL_LABELS.get(call_status, call_status)}",
+        *warning_lines(history_item),
         f"event_id: {history_item.get('event_id')}",
     ])
+
+
+# 指示の設定の問題（requires_call の打ち間違いなど）もオペレーターに見せる（2 回目のレビュー）
+def warning_lines(history_item):
+    return [f":warning: {w}" for w in history_item.get("rule_warnings", [])]
 
 
 # 指示があるアラーム（電話なし）: オペレーターが手順どおり対応できるように指示を見せる
@@ -68,6 +74,7 @@ def build_rule_message(history_item):
         f"判断: {DECISION_LABELS['RULE_MATCHED']}",
         f"指示: {actions}",
         f"アラーム: {alarm.get('message')}",
+        *warning_lines(history_item),
         "確認・対応が終わったら「対応完了」を押してください",
         f"event_id: {history_item.get('event_id')}",
     ])
@@ -91,36 +98,25 @@ def build_blocks(text, event_id, attempt_id, with_button=True):
     ]
 
 
-# 戻り値: {"status": SLACK_SENT / SLACK_DRY_RUN, "text": 送った（送る）文}
-# 失敗したら例外を投げる → 呼び出し側で捕まえて記録だけする
-def post_summary(history_item, summary_text, call_status, mode):
-    text = build_message(history_item, summary_text, call_status)
-    # 実際に電話したときは、後から届く「担当者の回答」（出なかった場合も）にボタンを付ける
-    # → 同じ報告のボタンが 2 つ並ばないようにする（2026-12-07）
-    return send(text, history_item, mode,
-                with_button=call_status != "CALL_REQUESTED")
-
-
-def post_rule(history_item, mode):
-    return send(build_rule_message(history_item), history_item, mode)
-
-
 # 担当者の回答・電話に出なかったことの共有。ボタンは元の判断（attempt_id）を指す
 # → 電話した件も、指示がある件と同じ「対応完了」ボタンで報告できる
-def build_answer_message(event_id, decision):
+# corrects: 先に共有した「ボタンの入力前に通話が終了」を、後から届いた回答で訂正するとき（2 回目のレビュー）
+def build_answer_message(event_id, decision, corrects=None):
     if decision in ANSWER_LABELS:
         head = f":telephone_receiver: [shifty] 担当者の回答: {ANSWER_LABELS[decision]}"
     else:
         head = (f":warning: [shifty] 担当者が電話に出ませんでした（{STATUS_LABELS.get(decision, decision)}）。"
                 "オペレーターから連絡してください")
-    return "\n".join([head, f"event_id: {event_id}"])
+    lines = [head]
+    if corrects:
+        lines.append(f"訂正: 先に届いた「{STATUS_LABELS.get(corrects, corrects)}」の知らせは誤りです。"
+                     "こちらが最新の状態です")
+    lines.append(f"event_id: {event_id}")
+    return "\n".join(lines)
 
 
-def post_answer(event_id, related_attempt_id, decision, mode):
-    text = build_answer_message(event_id, decision)
-    return send(text, {"event_id": event_id, "attempt_id": related_attempt_id}, mode)
-
-
+# 戻り値: {"status": SLACK_SENT / SLACK_DRY_RUN, "text": 送った（送る）文, "blocks": ...}
+# 失敗したら例外を投げる → 呼び出し側（lambda_function.deliver）が再送に回す
 def send(text, history_item, mode, with_button=True):
     blocks = build_blocks(text, history_item.get("event_id"),
                           history_item.get("attempt_id"), with_button)
