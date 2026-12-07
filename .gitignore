@@ -18,6 +18,11 @@ build/
 .terraform/
 *.tfstate
 *.tfstate.*
+# 実際の入力値（アカウント ID など）と保存した plan も公開しない（公式スタイルガイド「.gitignore」）
+# https://developer.hashicorp.com/terraform/language/style#gitignore
+*.tfvars
+!*.tfvars.example
+*.tfplan
 terraform/*.zip
 
 # 作業中のバックアップ・下書き（公開しない）

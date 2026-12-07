@@ -1,5 +1,9 @@
 # shifty の運用の仕組み（2026-12-04〜05 にコンソールで作ったものをそのまま移した）
-# prevent_destroy: 誤って terraform destroy しても削除されないように防ぐ
+# 参考: 公式スタイルガイド「File names」— main.tf にはすべての resource と data ブロックを置く
+#   https://developer.hashicorp.com/terraform/language/style#file-names
+# prevent_destroy: このリソースを削除する plan を Terraform が拒否する（誤った destroy を防ぐ）
+#   ただしコードからリソースの定義を消した場合は防げない（公式ドキュメント）
+#   https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy
 
 # ---------- 通知先（SNS） ----------
 # メールの購読は「購読の確認」のクリックが必要なのでコードでは管理しない（コンソールで確認済み）

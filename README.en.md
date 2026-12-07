@@ -113,6 +113,8 @@ Five operational resources (SNS topic, CloudWatch alarm, SQS DLQ, Lambda async c
 - SNS, the alarm, SQS, and the secret have `prevent_destroy`. Secret values themselves are not handled by Terraform.
 - During planning I found Terraform trying to reset a setting I hadn't written in code (SQS max message size) to an old default, and aligned the code with the real environment.
 
+- Files (`terraform.tf`, `providers.tf`, `main.tf`, `variables.tf`, `outputs.tf`) follow the [official Terraform style guide](https://developer.hashicorp.com/terraform/language/style#file-names). Inputs and outputs are described in [terraform/README.md](terraform/README.md) (Japanese).
+
 The Lambda function, DynamoDB, IAM, and function URL are still managed in the console (future work).
 
 ## Tests
@@ -323,17 +325,29 @@ Mostly free tier or pay per use. The fixed cost is about $0.4/month for Secrets 
 
 ## Files
 
+```
+shifty/
+├── src/         Function code (the 4 files are zipped and uploaded to Lambda)
+├── tests/       Automated tests (no AWS access)
+├── terraform/   Code for the operational resources (see terraform/README.md)
+├── scripts/     Builds the deploy zip only after the tests pass
+├── docs/        Architecture diagram, screenshots, demo video
+└── legacy/      Early experiments (separate from the current code)
+```
+
+To read the code, start from `lambda_handler` (the entry point) at the end of `src/lambda_function.py`; it shows how requests are routed.
+
 | File | Role |
 |---|---|
-| `lambda_function.py` | Entry point. Decision and saving, idempotency, history lookup, similar search, call requests, handling phone and Slack button results |
-| `phone.py` | Phone (Twilio), TwiML, signature verification, reading Secrets Manager |
-| `ai_summary.py` | Summary with Bedrock (timeout and fallback to a fixed message) |
-| `slack.py` | Slack posting (`dry_run` / `live`), "Done" button, signature check |
+| `src/lambda_function.py` | Entry point. Decision and saving, idempotency, history lookup, similar search, call requests, handling phone and Slack button results |
+| `src/phone.py` | Phone (Twilio), TwiML, signature verification, reading Secrets Manager |
+| `src/ai_summary.py` | Summary with Bedrock (timeout and fallback to a fixed message) |
+| `src/slack.py` | Slack posting (`dry_run` / `live`), "Done" button, signature check |
 | `tests/test_lambda_function.py` | 92 automated tests |
 | `tests/events/` | Test events for the Lambda console |
 | `scripts/build_zip.py` | Runs the tests and builds the deploy zip only if they pass |
 | `requirements.txt` | Libraries and versions in the layer |
 | `.github/workflows/tests.yml` | Runs the automated tests on every push (CI) |
-| `terraform/` | Terraform code for the five operational resources |
+| `terraform/` | Terraform code for the five operational resources. Files are split as in the official style guide ([terraform/README.md](terraform/README.md)) |
 | `docs/` | Architecture diagram (draw.io and PNG), screenshots in `evidence/` (masked; `ko/` and `en/` have translated labels), call demo video in `demo/` |
 | `legacy/` | Early local experiments (separate from the current Lambda) |

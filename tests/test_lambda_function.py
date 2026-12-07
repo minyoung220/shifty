@@ -210,7 +210,7 @@ sys.modules["boto3"] = fake_boto3
 sys.modules["boto3.dynamodb"] = fake_dynamodb
 sys.modules["boto3.dynamodb.conditions"] = fake_conditions
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import lambda_function  # noqa: E402
 
 

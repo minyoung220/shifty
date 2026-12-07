@@ -113,6 +113,8 @@ GIF는 2.5배속·무음입니다. 읽어 주는 음성까지 들으려면 [MP4(
 - SNS·알람·SQS·비밀에는 `prevent_destroy`를 붙였습니다. 비밀 값 자체는 Terraform에서 다루지 않습니다.
 - 계획 단계에서, 코드에 쓰지 않은 설정(SQS 최대 메시지 크기)을 Terraform이 예전 기본값으로 되돌리려는 차이를 발견하고 코드를 실제 환경에 맞췄습니다.
 
+- 파일 나누는 방식(`terraform.tf`·`providers.tf`·`main.tf`·`variables.tf`·`outputs.tf`)은 [Terraform 공식 스타일 가이드](https://developer.hashicorp.com/terraform/language/style#file-names)에 맞췄습니다. 입력값·출력값 설명은 [terraform/README.md](terraform/README.md)에 있습니다(일본어).
+
 Lambda 본체·DynamoDB·IAM·함수 URL은 아직 콘솔에서 관리합니다(앞으로의 과제).
 
 ## 테스트
@@ -323,17 +325,29 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 
 ## 파일 구성
 
+```
+shifty/
+├── src/         함수 코드(4개 파일을 zip으로 묶어 Lambda에 올림)
+├── tests/       자동 테스트(AWS에 접속하지 않음)
+├── terraform/   운영 장치 코드(설명은 terraform/README.md)
+├── scripts/     테스트를 통과한 뒤 배포용 zip을 만듦
+├── docs/        구성도·동작 확인 화면·데모 영상
+└── legacy/      초기 실험(현재 코드와는 별개)
+```
+
+코드를 읽는다면 `src/lambda_function.py` 맨 끝의 `lambda_handler`(입구)부터 보면 어떤 처리로 나뉘는지 알 수 있습니다.
+
 | 파일 | 역할 |
 |---|---|
-| `lambda_function.py` | 입구. 판단·저장, 멱등성, 이력 조회, 비슷한 알람 검색, 전화 요청, 전화와 Slack 버튼 결과 처리 |
-| `phone.py` | 전화(Twilio), TwiML, 서명 검증, Secrets Manager 읽기 |
-| `ai_summary.py` | Bedrock 요약(타임아웃과 정해진 문장으로 대체) |
-| `slack.py` | Slack 게시(`dry_run` / `live`), 「대응 완료」 버튼, 서명 확인 |
+| `src/lambda_function.py` | 입구. 판단·저장, 멱등성, 이력 조회, 비슷한 알람 검색, 전화 요청, 전화와 Slack 버튼 결과 처리 |
+| `src/phone.py` | 전화(Twilio), TwiML, 서명 검증, Secrets Manager 읽기 |
+| `src/ai_summary.py` | Bedrock 요약(타임아웃과 정해진 문장으로 대체) |
+| `src/slack.py` | Slack 게시(`dry_run` / `live`), 「대응 완료」 버튼, 서명 확인 |
 | `tests/test_lambda_function.py` | 자동 테스트 92건 |
 | `tests/events/` | Lambda 콘솔에서 쓰는 테스트 이벤트 |
 | `scripts/build_zip.py` | 테스트를 실행하고, 통과하면 배포용 zip을 만듦 |
 | `requirements.txt` | 레이어에 넣는 라이브러리와 버전 |
 | `.github/workflows/tests.yml` | push할 때마다 자동 테스트 실행(CI) |
-| `terraform/` | 운영 장치 5개의 Terraform 코드 |
+| `terraform/` | 운영 장치 5개의 Terraform 코드. 파일 나누는 방식은 공식 스타일 가이드를 따름([terraform/README.md](terraform/README.md)) |
 | `docs/` | 구성도(draw.io와 PNG), `evidence/`에 동작 확인 화면(가림 처리 완료. `ko/`·`en/`은 설명을 번역한 버전), `demo/`에 전화 데모 영상 |
 | `legacy/` | 초기 로컬 실험(현재 Lambda와는 별개) |

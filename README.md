@@ -111,6 +111,8 @@ GIF は 2.5 倍速・音声なしです。読み上げの音声付きは [MP4（
 - SNS・アラーム・SQS・秘密には `prevent_destroy` を付けています。秘密の値そのものは Terraform では扱いません。
 - 計画時に、コードに書いていない設定（SQS の最大メッセージサイズ）を Terraform が古い既定値に戻そうとする差分を見つけ、コード側を実環境に合わせました。
 
+- ファイルの分け方（`terraform.tf`・`providers.tf`・`main.tf`・`variables.tf`・`outputs.tf`）は [Terraform 公式スタイルガイド](https://developer.hashicorp.com/terraform/language/style#file-names) に合わせています。入力値・出力値の説明は [terraform/README.md](terraform/README.md) にあります。
+
 Lambda 本体・DynamoDB・IAM・関数URL はまだコンソール管理です（今後の課題）。
 
 ## テスト
@@ -321,17 +323,29 @@ Slack の送り先をわざと間違った URL にして実行しました。送
 
 ## ファイル構成
 
+```
+shifty/
+├── src/         関数のコード（4 ファイルを zip にして Lambda に上げる）
+├── tests/       自動テスト（AWS に接続しない）
+├── terraform/   運用の仕組みのコード（説明は terraform/README.md）
+├── scripts/     テストを通してからデプロイ用 zip を作る
+├── docs/        構成図・動作確認の画面・デモ動画
+└── legacy/      初期の実験（現在のコードとは別物）
+```
+
+コードを読むなら、`src/lambda_function.py` の最後にある `lambda_handler`（入口）から始めると、どの処理に分かれるかがわかります。
+
 | ファイル | 役割 |
 |---|---|
-| `lambda_function.py` | 入口。判断・保存、冪等性、履歴照会、類似検索、電話の依頼、電話と Slack のボタン結果の処理 |
-| `phone.py` | 電話（Twilio）、TwiML、署名検証、Secrets Manager の読み込み |
-| `ai_summary.py` | Bedrock による要約（タイムアウトと定型文へのフォールバック） |
-| `slack.py` | Slack への投稿（`dry_run` / `live`）、「対応完了」ボタン、署名の確認 |
+| `src/lambda_function.py` | 入口。判断・保存、冪等性、履歴照会、類似検索、電話の依頼、電話と Slack のボタン結果の処理 |
+| `src/phone.py` | 電話（Twilio）、TwiML、署名検証、Secrets Manager の読み込み |
+| `src/ai_summary.py` | Bedrock による要約（タイムアウトと定型文へのフォールバック） |
+| `src/slack.py` | Slack への投稿（`dry_run` / `live`）、「対応完了」ボタン、署名の確認 |
 | `tests/test_lambda_function.py` | 自動テスト 92 件 |
 | `tests/events/` | Lambda コンソールで使うテストイベント |
 | `scripts/build_zip.py` | テストを実行し、通ったらデプロイ用の zip を作る |
 | `requirements.txt` | レイヤーに入れるライブラリと版 |
 | `.github/workflows/tests.yml` | push のたびに自動テストを実行（CI） |
-| `terraform/` | 運用の仕組み 5 つの Terraform コード |
+| `terraform/` | 運用の仕組み 5 つの Terraform コード。ファイルの分け方は公式スタイルガイドに準拠（[terraform/README.md](terraform/README.md)） |
 | `docs/` | 構成図（draw.io と PNG）、`evidence/` に動作確認の画面（マスク済み。`ko/`・`en/` は説明を翻訳した版）、`demo/` に電話のデモ動画 |
 | `legacy/` | 初期のローカル実験（現在の Lambda とは別物） |

@@ -1,4 +1,5 @@
-# コンソールで作った既存リソースを ops.tf の定義につなげる（新しくは作らない）
+# コンソールで作った既存リソースを main.tf の定義につなげる（新しくは作らない）
+# 参考: import ブロック https://developer.hashicorp.com/terraform/language/import
 # 2026-12-06: plan「5 to import, 0 to add, 2 to change, 0 to destroy」を確認して apply
 # （2つの変更は実際の動作が変わらないことを CLI で確認済み）→ その後の plan は No changes
 

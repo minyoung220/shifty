@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "src"  # 関数のコードの置き場所
 FILES = ["lambda_function.py", "phone.py", "ai_summary.py", "slack.py"]
 
 
@@ -22,7 +23,8 @@ def main():
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as package:
         for name in FILES:
-            package.write(ROOT / name, name)
+            # zip の一番上に置く → ハンドラー名 lambda_function.lambda_handler は変わらない
+            package.write(SRC / name, name)
     print(f"作成: {out}")
 
 

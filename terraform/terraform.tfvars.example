@@ -1,0 +1,4 @@
+# コピーして terraform.tfvars にし、自分の値を入れる（terraform.tfvars は .gitignore 済み、公開しない）
+# 環境変数 TF_VAR_account_id / TF_VAR_secret_arn で渡す場合はこのファイルは不要
+account_id = "123456789012"
+secret_arn = "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:shifty/twilio-AbCdEf"
