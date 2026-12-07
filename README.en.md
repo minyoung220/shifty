@@ -18,7 +18,7 @@ I used two AIs with separate roles. I set the problem, made the design decisions
 | AI | Role |
 |---|---|
 | Claude | Development (writing and fixing code, tests, documentation) |
-| ChatGPT | Learning and understanding (explaining how things work), review (checking the finished code as an outside reviewer; all three rounds of findings were checked with tests) |
+| ChatGPT | Learning and understanding (explaining how things work), review (checking the finished code as an outside reviewer; I checked each finding against the code and tests myself) |
 
 ## Demo: the on-call phone rings and the person answers with a key press (50 s)
 
