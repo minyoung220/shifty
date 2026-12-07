@@ -15,7 +15,5 @@ terraform {
     }
   }
 
-  # 状態ファイル（state）は今は実行した場所（CloudShell）にだけ置く
-  # 次の段階: backend.tf を作り、S3 に置いて use_lockfile でロックする
-  #   （公式ドキュメント: DynamoDB でのロックは非推奨 https://developer.hashicorp.com/terraform/language/backend/s3）
+  # state の保管場所は backend.tf（S3 ＋ ロックファイル）
 }
