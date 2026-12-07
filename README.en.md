@@ -13,7 +13,12 @@ Shifty automates this flow on AWS.
 
 The goal is that "decide, contact, record" never gets skipped, even at night with few people on shift.
 
-I used AI (Claude and ChatGPT) as a pair programmer. I set the problem, made the design decisions, and verified everything on AWS myself.
+I used two AIs with separate roles. I set the problem, made the design decisions, and verified everything on AWS myself.
+
+| AI | Role |
+|---|---|
+| Claude | Development (writing and fixing code, tests, documentation) |
+| ChatGPT | Learning and understanding (explaining how things work), review (checking the finished code as an outside reviewer; all three rounds of findings were checked with tests) |
 
 ## Demo: the on-call phone rings and the person answers with a key press (50 s)
 
