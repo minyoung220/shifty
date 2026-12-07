@@ -1,0 +1,16 @@
+# push のたびに自動テストを実行する（AWS には接続しない。偽の DynamoDB・Twilio・Slack・AI を使う）
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.15"   # Lambda のランタイムと同じ版
+      - run: python -m unittest discover -s tests -v

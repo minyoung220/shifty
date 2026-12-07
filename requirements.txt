@@ -1,0 +1,6 @@
+# Lambda レイヤー（AI 要約用）に入れたライブラリと版。ランタイムは Python 3.15 / x86_64
+# 作り方は README の「デプロイ」を参照。関数のコード自体は標準ライブラリと boto3 だけを使う
+# boto3 / botocore はレイヤーの版（anthropic[bedrock] が入れたもの）
+anthropic[bedrock]==2.16.0
+boto3==1.44.17
+botocore==1.44.17

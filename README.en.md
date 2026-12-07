@@ -17,15 +17,16 @@ I used AI (Claude and ChatGPT) as a pair programmer. I set the problem, made the
 
 > Screenshots were taken in a Japanese environment (AWS console, Slack messages, and image labels are in Japanese).
 
-## Summary at a glance (the five pillars of AWS Well-Architected)
+## Summary at a glance (the six pillars of AWS Well-Architected)
 
 | Pillar | What Shifty does | Evidence |
 |---|---|---|
 | Security | Verifies signatures before recording external requests. Secrets in Secrets Manager. IAM allows only the actions each role needs | [IAM](#evidence-2-operations-and-safety) |
-| Reliability | History cannot be overwritten. Retries of the same request never call twice. Failed alarms are kept in a DLQ | [DLQ](#evidence-2-operations-and-safety) |
-| Operational excellence | Lambda errors trigger an email. Safe checks with `dry_run`. Operational resources managed with Terraform | [Error alert](#evidence-2-operations-and-safety) |
+| Reliability | History cannot be overwritten. Records and their duplicate-prevention markers are saved together in a transaction. Retries of the same request never call twice. Failed alarms and Slack notices that couldn't be sent are retried, then kept in a DLQ | [DLQ](#evidence-2-operations-and-safety) |
+| Operational excellence | An email is sent when Lambda errors put the alarm into ALARM. Safe checks with `dry_run`. Operational resources managed with Terraform. No deploy zip unless tests pass | [Error alert](#evidence-2-operations-and-safety) |
 | Performance efficiency | Query by key, no Scan. Processing time measured per stage | [History](#evidence-1-tracing-one-alarm-end-to-end-2026-12-07) |
 | Cost optimization | Serverless, pay per use. Small AI model with an output cap. Fixed cost about $0.4/month | [Cost](#cost) |
+| Sustainability | No always-on servers (serverless). A small AI model with short output. Resources are deleted after the portfolio period | [Cost](#cost) |
 
 ## Architecture
 
@@ -40,12 +41,12 @@ Source: [docs/architecture.drawio](docs/architecture.drawio) (editable in draw.i
 | Decision and history | Matches instructions by host, alarm text, and validity period, and saves the result (`RULE_MATCHED` / `NO_APPLICABLE_RULE`) together with the alarm and instructions at that moment |
 | History lookup | Newest first by alarm ID (`event_id`), with pagination. Lookups save nothing |
 | Similar alarm search | Extracts identifiers such as the JOB name from the alarm text to build a search key, and finds past alarms of the same kind with different IDs (GSI) |
-| Phone call | Calls the person in charge when there is no instruction, or when the instruction's `requires_call` is true. Reads the summary with TwiML and waits for a key press |
+| Phone call | Calls the person in charge when there is no instruction, or when the instruction's `requires_call` is true. If `requires_call` has an unreadable value, it errs on the safe side (calls) and warns on Slack. Reads the summary with TwiML and waits for a key press |
 | Key press result | 1 = respond, 2 = watch, no input — recorded in history and shared on Slack. 9 = repeat (not recorded). A resent answer for the same call is stored once |
-| Call status | No answer, busy, not connected, or hung up before pressing a key are recorded from Twilio's StatusCallback, and Slack tells operators to make contact themselves |
+| Call status | No answer, busy, not connected, or hung up before pressing a key are recorded from Twilio's StatusCallback, and Slack tells operators to make contact themselves. If the answer arrives later, a correction is shared |
 | Call failure | If the call cannot be placed, records it and posts to Slack, then ends with an error so the error email and DLQ fire. No automatic redial |
 | AI summary | Instructed to produce 3 sentences within 150 characters for reading on the phone (the code also cuts at 300). Uses up to 3 similar past cases as reference |
-| Slack sharing | Posts the decision, summary, and call result. For alarms with an instruction, also posts the instruction |
+| Slack sharing | Posts the decision, summary, and call result. For alarms with an instruction, also posts the instruction. Notices that couldn't be sent are resent (2 Lambda retries → DLQ and error email) |
 | Completion report | Reported with Slack's "Done" button. Records who completed which decision for which alarm (pressing twice still stores one record) |
 
 Real calls and Slack posts are switched with environment variables (`NOTIFY_MODE` / `SLACK_MODE` = `off` / `dry_run` / `live`). Day to day I check with `dry_run` (builds the script and message without sending).
@@ -62,12 +63,17 @@ Real calls and Slack posts are switched with environment variables (`NOTIFY_MODE
   AI is cut off at 8 seconds; on failure, the call uses a fixed message. If Slack fails, the call and history continue. The result records `summary_source` (`ai` / `fallback`).
 - **Reporters never type an ID**
   The Slack button carries the alarm ID and decision ID. The person pressing it doesn't need to say which alarm it is, and reports don't get mixed up even when the same alarm happens many times.
-- **Separate duplicate checks from sort order**
+- **Separate duplicate checks from sort order, and save the marker and the record together**
   Completion reports and phone answers are stored once even if they arrive twice. At first I prevented duplicates by fixing the record key itself, but then lookups were no longer in time order. So the "only once" marker now lives under a separate key, and record keys start with a timestamp (the same idea as the idempotency "started/done" markers).
+  But if the marker and the record are saved separately, a failure in between leaves only the marker; pressing again then answers "already recorded" while the record is gone. So the marker and the record are written in one DynamoDB transaction (`TransactWriteItems`): both are saved, or neither is.
+- **Never drop a notice that couldn't reach Slack**
+  If sending to Slack fails, the function invokes itself asynchronously to resend. Async invocations are retried up to 2 times by Lambda; if they still fail, the event stays in the DLQ and an error email is sent. The mechanism built to avoid losing alarms is reused for notices.
+- **End in the correct state even when events arrive out of order**
+  Twilio's "call ended" notice can arrive before the key press has been processed (a cold start can take over 10 seconds). In that case "hung up before input" is shared, but when the answer arrives later it is shared as a correction, and the record notes which record it corrects. "Not in the DB yet" is never taken to mean "didn't answer". Whether an answer exists is checked by reading the "only once" marker directly rather than the whole history (so nothing is missed no matter how many pages the history has).
 - **Split failures into "definitely not placed" and "unknown"**
   If Twilio rejected the call or settings are missing, it's `NOT_PLACED`; network errors or timeouts are `UNKNOWN` (the call may have gone out). Neither is redialed automatically; a human decides.
 - **Separate values used for decisions from text people read**
-  Previously the call decision depended on whether the instruction text contained "contact", so "no contact needed" still triggered a call. Instructions now have `requires_call` (true / false), and the text is only a human-readable description (old instructions without the field call only when "contact" appears without a negation).
+  Previously the call decision depended on whether the instruction text contained "contact", so "no contact needed" still triggered a call. Instructions now have `requires_call` (true / false), and the text is only a human-readable description. An unreadable value such as `"tru"` is not taken as "don't call"; it errs on the safe side (calls) and leaves a warning in Slack and the history. Old instructions without the field call when "contact" appears and is not immediately followed by a negation ("連絡不要", "連絡しない", etc.); a "不要" (unnecessary) somewhere else in the sentence doesn't count.
 - **Don't trust external requests**
   The function URL only receives key press and button results. Twilio requests are checked by signature (HMAC-SHA1), Slack by signature (HMAC-SHA256) plus a timestamp within 5 minutes, using `compare_digest`, before anything is recorded. Requests are also rejected when the signing key can't be read.
 - **Don't store reporter names**
@@ -79,8 +85,9 @@ Real calls and Slack posts are switched with environment variables (`NOTIFY_MODE
 
 | Safeguard | Setting | Purpose |
 |---|---|---|
-| Error alert | CloudWatch alarm (Lambda `Errors` sum, 5 min, ≥1) → SNS email | Notice when the monitoring system itself breaks |
+| Error alert | CloudWatch alarm (Lambda `Errors` sum, 5 min, ≥1) → SNS email. The email is sent when the state changes to ALARM (further errors while it stays in ALARM don't send another) | Notice when the monitoring system itself breaks. Individual failures are reported via Slack and the history |
 | DLQ | Async invocations that still fail after 2 retries are kept in SQS for 14 days | Don't lose alarms; reprocess after fixing the cause |
+| Slack resend | Notices that couldn't be sent are resent through an async invocation of this function (IAM allows invoking only this function) | A temporary Slack outage doesn't lose a notice. If it persists, DLQ and email |
 | PITR | Enabled on both tables (restore to any point within 35 days) | Last line of defense against human error or accidents |
 | Secrets | Twilio credentials, Slack webhook URL, and signing secret in Secrets Manager. Environment variables hold only the secret name | Secrets aren't visible on the settings screen. Logs show key names only |
 
@@ -103,8 +110,20 @@ The Lambda function, DynamoDB, IAM, and function URL are still managed in the co
 python -m unittest discover -s tests -v
 ```
 
-Runs **80 tests** without connecting to AWS, using fake DynamoDB, Twilio, Slack, and AI (under 1 second). The fake table enforces the same write conditions as the real one and fails if Scan is called.
+Runs **92 tests** without connecting to AWS, using fake DynamoDB, Twilio, Slack, and AI (under 1 second). The fake table enforces the same write conditions and transactions (all or nothing) as the real one and fails if Scan is called. It can also simulate a temporary write failure and paginated results.
 When fixing a bug, I first write a failing test that reproduces it, then fix it.
+GitHub Actions runs the same tests on every push ([.github/workflows/tests.yml](.github/workflows/tests.yml)).
+
+Fake tests alone can't catch differences from the real SDK, so for the DynamoDB transaction I also checked, with the same boto3 version as the layer, the exact request just before sending and how the real error is read, and finally verified it on AWS.
+
+## Deploy
+
+| What | How |
+|---|---|
+| Function code | `python scripts/build_zip.py <label>` → upload `build/shifty-function-<label>.zip` in the console. No zip is built if any test fails |
+| Libraries (layer) | Install the versions in [requirements.txt](requirements.txt) with `pip install -r requirements.txt -t python/ --platform manylinux2014_x86_64 --python-version 3.15 --only-binary=:all:`, zip the `python/` folder, and register it as a layer (runtime Python 3.15 / x86_64) |
+| Operational resources | [terraform/](terraform/) (see "Terraform" below) |
+| Permissions (IAM) | DynamoDB: only `PutItem` and `Query` on the history table, only `Query` on the instruction table (Puts inside a transaction use the `PutItem` permission). For Slack resends, only `lambda:InvokeFunction` on this function itself was added |
 
 ## Verified on AWS
 
@@ -164,7 +183,7 @@ The same alarm processed 3 times, with each button pressed. Each `shifty` (decis
 
 ### Evidence 2: Operations and safety
 
-**Error alert: an email arrives when Lambda fails**
+**Error alert: an email arrives when Lambda errors put the alarm into ALARM**
 
 ![Error alert email](docs/evidence/08_sns_error_mail.png)
 
@@ -227,6 +246,7 @@ Every record's processing ID (`attempt_id`) is built from the processing time, s
 - **Reproduced gaps from an external review with tests before fixing**: I had ChatGPT review the code and confirmed 5 of its 6 points were real (calling even when "no contact needed", phone answers not appearing on Slack, duplicate answers, unanswered calls not recorded, call failures not notified to anyone). I reproduced each with a failing test first. The sort-order test passed by accident at first (no call record in between), so I rebuilt the exact order from the review to reproduce it.
 - **A display problem found by using it on AWS**: For alarms that triggered a call, both "called the assignee" and "assignee's answer" had a "Done" button, and pressing the second said "already recorded". It worked correctly but confused readers, so the button now appears only on the assignee's answer.
 - **"No input" in the unanswered-call test**: Declining the call sent it to voicemail, which Twilio reports as completed (18 seconds). I confirmed on the real environment that a person and voicemail can't be told apart, and documented it as a limitation.
+- **Second external review: the duplicate-prevention fix itself had a hole**: My first fix saved "marker → record" separately, so a failure in between left only the marker; pressing again answered "already recorded" while the record was lost. The cause was that my tests only asked "what if the same request comes again after success?", never "what if only the first save succeeds and the next step fails?". I made the fake DynamoDB able to inject a temporary write failure and pagination, reproduced all 6 points with failing tests (12 tests), then fixed them. Since a fake alone can't reveal differences from the real thing, I also checked the transaction with the same boto3 version as the layer: the request just before sending and how the real error is read.
 - **Terraform drift**: I left out an SQS setting, so Terraform tried to reset it to the default. I now check `plan` numbers against the real environment's values.
 
 ## Known limitations and next steps
@@ -243,6 +263,10 @@ Every record's processing ID (`attempt_id`) is built from the processing time, s
 | Terraform | Operational resources only. State is local in CloudShell | Extend to Lambda, tables, and IAM; move state to S3 |
 | After a call failure | Failures are notified by email and DLQ, but contacting the assignee is manual | Automatically call a backup assignee (with the on-call schedule) |
 | "Only once" markers | Like idempotency markers, never deleted | Auto-delete with TTL |
+| Slack resend | "At least once" delivery. Rarely, the same notice can arrive twice (e.g., the send actually succeeded but timed out) | Put an "only once" marker on sent notices too |
+| Order of answer and call end | If "call ended" arrives first, "hung up before input" is shown and then corrected (the final record and display are correct) | Wait a little before deciding on call end |
+| Error alert email | Sent only when the state changes to ALARM. Further errors while it stays in ALARM don't send email (individual failures are reported via Slack and the history) | Send important failures one by one directly to SNS |
+| `requires_call` on old instructions | Existing instructions on AWS don't have the field yet, so the text-based guess (fallback) is used | Set true / false on every instruction and reject instructions without it |
 | Voicemail | If the assignee declines or is away and voicemail answers, Twilio reports "completed" and it's recorded as "no input" (can't tell a person from voicemail; the decision goes to operators, so contact isn't missed) | Distinguish with Twilio answering machine detection (AMD) |
 | Who can report | Slack signatures are checked, but not the presser's permissions | Configure allowed users and channels |
 | AI reference data | Uses past "decisions", but not how people actually responded (watch / respond / done) | Also pass past assignee answers to the AI |
@@ -259,8 +283,11 @@ Mostly free tier or pay per use. The fixed cost is about $0.4/month for Secrets 
 | `phone.py` | Phone (Twilio), TwiML, signature verification, reading Secrets Manager |
 | `ai_summary.py` | Summary with Bedrock (timeout and fallback to a fixed message) |
 | `slack.py` | Slack posting (`dry_run` / `live`), "Done" button, signature check |
-| `tests/test_lambda_function.py` | 80 automated tests |
+| `tests/test_lambda_function.py` | 92 automated tests |
 | `tests/events/` | Test events for the Lambda console |
+| `scripts/build_zip.py` | Runs the tests and builds the deploy zip only if they pass |
+| `requirements.txt` | Libraries and versions in the layer |
+| `.github/workflows/tests.yml` | Runs the automated tests on every push (CI) |
 | `terraform/` | Terraform code for the five operational resources |
 | `docs/` | Architecture diagram (draw.io and PNG), screenshots in `evidence/` (masked) |
 | `legacy/` | Early local experiments (separate from the current Lambda) |
