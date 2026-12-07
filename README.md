@@ -113,9 +113,11 @@ AWS 上のリソース 21 個（Lambda 本体と関数 URL、DynamoDB の 2 テ�
 - テーブル・Lambda・SNS・アラーム・SQS・秘密には `prevent_destroy` を付けています。
 - 公開しない値（アカウント ID、関数 URL、電話番号）は変数にして実行時に渡し、電話番号は `sensitive` にしています。秘密の値そのものは Terraform では扱いません。
 - 計画時に、コードに書いていない設定（SQS の最大メッセージサイズ）を Terraform が古い既定値に戻そうとする差分を見つけ、コード側を実環境に合わせました。
-- ファイルの分け方は [Terraform 公式スタイルガイド](https://developer.hashicorp.com/terraform/language/style#file-names) に合わせています（`terraform.tf`・`providers.tf`・`main.tf`・`variables.tf`・`outputs.tf`。大きくなった部分は `dynamodb.tf`・`iam.tf`・`operations.tf` に分割）。入力値・出力値の説明は [terraform/README.md](terraform/README.md) にあります。
+- ファイルの分け方は [Terraform 公式スタイルガイド](https://developer.hashicorp.com/terraform/language/style#file-names) に合わせています（`terraform.tf`・`providers.tf`・`backend.tf`・`main.tf`・`variables.tf`・`outputs.tf`。大きくなった部分は `dynamodb.tf`・`iam.tf`・`operations.tf` に分割）。入力値・出力値の説明は [terraform/README.md](terraform/README.md) にあります。
 
-まだコードで管理していないもの: Lambda のコード（zip はコンソールから上げる。Terraform は設定だけを管理）、レイヤー、ロググループ。state は CloudShell のローカルにあります（今後の課題）。
+まだコードで管理していないもの: Lambda のコード（zip はコンソールから上げる。Terraform は設定だけを管理）、レイヤー、ロググループ。
+
+state（Terraform の台帳）は S3 に置き、S3 のロックファイル（`use_lockfile`）で同時の実行を防いでいます（2026-12-07）。バケットはバージョニング・パブリックアクセスのブロック・暗号化を有効にし、名前にアカウント ID が入るためコードには書かず `init` のときに渡しています。DynamoDB を使うロックは公式に非推奨になっているため使っていません（[S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3)）。
 
 ## テスト
 
@@ -308,7 +310,7 @@ Slack の送り先をわざと間違った URL にして実行しました。送
 | アラームの入力 | テストイベント（同期） | SNS / EventBridge から非同期で受信（DLQ は準備済み） |
 | 担当者 | 電話番号 1 つ | 当番表テーブルから選ぶ |
 | AI モデル | アカウント単位の制限で Haiku 4.5 を使用 | 制限解除後に新しいモデルへ |
-| Terraform | 主なリソースはコード管理済み。ただし state は CloudShell のローカル、Lambda のコードはコンソールから上げる | state を S3 へ（`use_lockfile` でロック）、コードのデプロイも Terraform で |
+| Terraform | 主なリソースと state（S3）はコード管理済み。ただし Lambda のコードはコンソールから上げ、実行は CloudShell から手動 | コードのデプロイも Terraform で。GitHub Actions から OIDC で plan を自動実行 |
 | 電話の失敗後 | 失敗はメールと DLQ で知らせるが、担当者への連絡はオペレーターが手動で行う | 予備の担当者に自動でかける（当番表と合わせて） |
 | 「1 回だけ」の印 | 冪等性と同じく、印は削除されずに残る | TTL で自動削除 |
 | Slack の再送 | 「少なくとも 1 回」届ける方式。送信が実際には届いていたのにタイムアウトした場合など、まれに同じ知らせが 2 回届く | 送った知らせにも「1 回だけ」の印を付ける |

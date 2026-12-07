@@ -7,6 +7,7 @@
 |---|---|---|---|
 | 第 1 段階 | 2026-12-06 | 運用の仕組み 5 個 | `plan` → No changes |
 | 第 2 段階 | 2026-12-07 | Lambda 本体・関数 URL・DynamoDB・IAM の 16 個 | `plan` → No changes |
+| 第 3 段階 | 2026-12-07 | state を CloudShell のローカルから S3 へ移動（`init -migrate-state`） | `plan` → No changes |
 
 第 2 段階の設定の下書きは、[import ブロックから設定を生成する公式の方法](https://developer.hashicorp.com/terraform/language/import/generating-configuration)（`plan -generate-config-out`）で自動生成し、読み取り専用の値や空の値を除いて整理しました（[scripts/tf_generate_config.sh](../scripts/tf_generate_config.sh)）。
 
@@ -41,6 +42,8 @@
 | ファイル | 中身 |
 |---|---|
 | `terraform.tf` | Terraform と AWS provider の版 |
+| `backend.tf` | state の保管場所（S3 ＋ ロックファイル）。バケット名は `init` のときに渡す |
+| `.terraform.lock.hcl` | provider の版とハッシュの固定（[依存関係のロックファイル](https://developer.hashicorp.com/terraform/language/files/dependency-lock)、コミットする） |
 | `providers.tf` | AWS provider の設定（リージョン） |
 | `imports.tf` | 既存リソースを定義につなげる [`import` ブロック](https://developer.hashicorp.com/terraform/language/import) |
 | `variables.tf` | 入力値 |
@@ -84,7 +87,8 @@ export TF_VAR_secret_arn=$(aws secretsmanager describe-secret --secret-id shifty
 export TF_VAR_callback_url=$(env_of CALLBACK_URL)
 export TF_VAR_oncall_phone_number=$(env_of ONCALL_PHONE_NUMBER)
 export TF_VAR_twilio_from_number=$(env_of TWILIO_FROM_NUMBER)
-terraform init
+export TF_STATE_BUCKET=shifty-tfstate-$TF_VAR_account_id
+terraform init -backend-config="bucket=$TF_STATE_BUCKET"
 terraform plan    # 追加・削除が 0 件であることを確認してから apply
 ```
 
@@ -94,11 +98,18 @@ terraform plan    # 追加・削除が 0 件であることを確認してから
 - テーブル・Lambda・SNS・アラーム・SQS・秘密には [`prevent_destroy`](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#prevent_destroy) を付けている（削除する plan を Terraform が拒否する。ただしコードから定義を消した場合は防げない）。
 - 公開しないもの（[公式スタイルガイド「.gitignore」](https://developer.hashicorp.com/terraform/language/style#gitignore)）: state、`.terraform/`、`*.tfvars`、保存した plan。plan の画面にもアカウント ID が出るので、共有するときは隠す。
 
+## state（台帳）
+
+- S3 バケット `shifty-tfstate-<アカウント ID>` の `shifty/terraform.tfstate`。バケットは [scripts/tf_state_bucket.sh](../scripts/tf_state_bucket.sh) で作る（state を置く場所なので、この Terraform の管理外）。
+- バージョニング有効（[S3 backend の公式ドキュメント](https://developer.hashicorp.com/terraform/language/backend/s3)が強く推奨。誤削除や人のミスから戻せる）、パブリックアクセスはすべてブロック、SSE-S3 で暗号化。
+- ロックは `use_lockfile = true`（実行中は `shifty/terraform.tfstate.tflock` ができ、同時の実行を防ぐ）。DynamoDB を使うロックは公式に非推奨。
+- バケット名にはアカウント ID が入るので、backend ブロックには書かず `-backend-config` で渡す（[partial configuration](https://developer.hashicorp.com/terraform/language/backend#partial-configuration)。backend ブロックでは変数を使えない）。
+- 片付けるとき: バージョニングのため、バケットを消す前に古い版もすべて削除する必要がある。
+
 ## 次の段階
 
-1. `backend.tf` を作り、state を S3 に置いて `use_lockfile = true` でロックする（[S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3)。DynamoDB を使うロックは非推奨）。
-2. [依存関係のロックファイル `.terraform.lock.hcl`](https://developer.hashicorp.com/terraform/language/files/dependency-lock) を CloudShell からコミットし、provider の版を固定する。
-3. Lambda のコードのデプロイも Terraform で行う（zip のハッシュで変更を検知）。
-4. 共通タグ（`default_tags`）を付ける。
+1. Lambda のコードのデプロイも Terraform で行う（zip のハッシュで変更を検知）。
+2. GitHub Actions から OIDC（長期のアクセスキーなし）で `plan` を自動実行し、プルリクエストで差分を見る。
+3. 共通タグ（`default_tags`）を付ける。
 
 環境が 1 つ（個人のポートフォリオ）なので、dev / prod の分割やモジュール化はしていません。

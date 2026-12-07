@@ -115,9 +115,11 @@ AWS 리소스 21개(Lambda 본체와 함수 URL, DynamoDB 테이블 2개, IAM �
 - 테이블·Lambda·SNS·알람·SQS·비밀에는 `prevent_destroy`를 붙였습니다.
 - 공개하지 않는 값(계정 ID, 함수 URL, 전화번호)은 변수로 만들어 실행할 때 넘기고, 전화번호는 `sensitive`로 지정했습니다. 비밀 값 자체는 Terraform에서 다루지 않습니다.
 - 계획 단계에서, 코드에 쓰지 않은 설정(SQS 최대 메시지 크기)을 Terraform이 예전 기본값으로 되돌리려는 차이를 발견하고 코드를 실제 환경에 맞췄습니다.
-- 파일 나누는 방식은 [Terraform 공식 스타일 가이드](https://developer.hashicorp.com/terraform/language/style#file-names)에 맞췄습니다(`terraform.tf`·`providers.tf`·`main.tf`·`variables.tf`·`outputs.tf`. 커진 부분은 `dynamodb.tf`·`iam.tf`·`operations.tf`로 분리). 입력값·출력값 설명은 [terraform/README.md](terraform/README.md)에 있습니다(일본어).
+- 파일 나누는 방식은 [Terraform 공식 스타일 가이드](https://developer.hashicorp.com/terraform/language/style#file-names)에 맞췄습니다(`terraform.tf`·`providers.tf`·`backend.tf`·`main.tf`·`variables.tf`·`outputs.tf`. 커진 부분은 `dynamodb.tf`·`iam.tf`·`operations.tf`로 분리). 입력값·출력값 설명은 [terraform/README.md](terraform/README.md)에 있습니다(일본어).
 
-아직 코드로 관리하지 않는 것: Lambda 코드(zip은 콘솔에서 올림. Terraform은 설정만 관리), 레이어, 로그 그룹. state는 CloudShell 로컬에 있습니다(앞으로의 과제).
+아직 코드로 관리하지 않는 것: Lambda 코드(zip은 콘솔에서 올림. Terraform은 설정만 관리), 레이어, 로그 그룹. 
+
+state(Terraform의 장부)는 S3에 두고, S3 잠금 파일(`use_lockfile`)로 동시 실행을 막습니다(2026-12-07). 버킷은 버전 관리·공개 접근 차단·암호화를 켰고, 이름에 계정 ID가 들어가서 코드에 쓰지 않고 `init`할 때 넘깁니다. DynamoDB를 쓰는 잠금은 공식적으로 비권장이 되어 쓰지 않았습니다([S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3)).
 
 ## 테스트
 
@@ -310,7 +312,7 @@ Slack 주소를 일부러 틀린 URL로 바꿔 실행했습니다. 전송은 404
 | 알람 입력 | 테스트 이벤트(동기) | SNS / EventBridge에서 비동기로 수신(DLQ는 준비됨) |
 | 담당자 | 전화번호 1개 | 당번표 테이블에서 선택 |
 | AI 모델 | 계정 단위 제한으로 Haiku 4.5 사용 | 제한이 풀리면 새 모델로 |
-| Terraform | 주요 리소스는 코드 관리 완료. 다만 state는 CloudShell 로컬, Lambda 코드는 콘솔에서 올림 | state를 S3로(`use_lockfile`로 잠금), 코드 배포도 Terraform으로 |
+| Terraform | 주요 리소스와 state(S3)는 관리 완료. 다만 Lambda 코드는 콘솔에서 올리고, 실행은 CloudShell에서 수동 | 코드 배포도 Terraform으로. GitHub Actions에서 OIDC로 plan 자동 실행 |
 | 전화 실패 후 | 실패는 메일과 DLQ로 알리지만, 담당자 연락은 오퍼레이터가 수동으로 함 | 예비 담당자에게 자동으로 전화(당번표와 함께) |
 | "한 번만" 표시 | 멱등성과 마찬가지로 표시가 지워지지 않고 남음 | TTL로 자동 삭제 |
 | Slack 재전송 | "적어도 한 번" 보내는 방식. 실제로는 전송됐는데 타임아웃이 난 경우 등, 드물게 같은 알림이 두 번 올 수 있음 | 보낸 알림에도 "한 번만" 표시 |

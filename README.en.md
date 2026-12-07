@@ -115,9 +115,11 @@ I broke each one on purpose to confirm it works (error email received, message a
 - The tables, Lambda, SNS, the alarm, SQS, and the secret have `prevent_destroy`.
 - Values that must not be public (account ID, function URL, phone numbers) are variables passed at run time; the phone numbers are `sensitive`. Secret values themselves are not handled by Terraform.
 - During planning I found Terraform trying to reset a setting I hadn't written in code (SQS max message size) to an old default, and aligned the code with the real environment.
-- Files follow the [official Terraform style guide](https://developer.hashicorp.com/terraform/language/style#file-names) (`terraform.tf`, `providers.tf`, `main.tf`, `variables.tf`, `outputs.tf`; larger parts split into `dynamodb.tf`, `iam.tf`, `operations.tf`). Inputs and outputs are described in [terraform/README.md](terraform/README.md) (Japanese).
+- Files follow the [official Terraform style guide](https://developer.hashicorp.com/terraform/language/style#file-names) (`terraform.tf`, `providers.tf`, `backend.tf`, `main.tf`, `variables.tf`, `outputs.tf`; larger parts split into `dynamodb.tf`, `iam.tf`, `operations.tf`). Inputs and outputs are described in [terraform/README.md](terraform/README.md) (Japanese).
 
-Not yet managed in code: the Lambda code (the zip is uploaded in the console; Terraform manages only the settings), the layer, and the log group. State is local in CloudShell (future work).
+Not yet managed in code: the Lambda code (the zip is uploaded in the console; Terraform manages only the settings), the layer, and the log group. 
+
+State is stored in S3, and concurrent runs are blocked with the S3 lock file (`use_lockfile`) (2026-12-07). The bucket has versioning, public access block, and encryption enabled; its name contains the account ID, so it is not in code and is passed at `init`. DynamoDB-based locking is officially deprecated, so it is not used ([S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3)).
 
 ## Tests
 
@@ -310,7 +312,7 @@ Decision → call → assignee's answer → completion report. The call-ended no
 | Alarm input | Test events (synchronous) | Receive asynchronously from SNS / EventBridge (DLQ already in place) |
 | Assignee | One phone number | Choose from an on-call schedule table |
 | AI model | Haiku 4.5 due to an account-level restriction | Move to a newer model once lifted |
-| Terraform | Main resources are in code. State is still local in CloudShell, and the Lambda code is uploaded in the console | Move state to S3 (locking with `use_lockfile`); deploy the code with Terraform too |
+| Terraform | Main resources and state (S3) are managed. The Lambda code is still uploaded in the console, and runs are manual from CloudShell | Deploy the code with Terraform too; run plan automatically from GitHub Actions via OIDC |
 | After a call failure | Failures are notified by email and DLQ, but contacting the assignee is manual | Automatically call a backup assignee (with the on-call schedule) |
 | "Only once" markers | Like idempotency markers, never deleted | Auto-delete with TTL |
 | Slack resend | "At least once" delivery. Rarely, the same notice can arrive twice (e.g., the send actually succeeded but timed out) | Put an "only once" marker on sent notices too |
